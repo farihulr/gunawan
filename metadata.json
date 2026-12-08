@@ -1,0 +1,8 @@
+{
+  "name": "Remix Antrian Dokter Minggu Panceng",
+  "description": "Sistem antrian kunjungan pasien praktik dokter umum khusus hari Minggu untuk masyarakat Kecamatan Panceng, Kabupaten Gresik.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

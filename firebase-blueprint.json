@@ -1,0 +1,654 @@
+{
+  "entities": {
+    "ClinicSession": {
+      "title": "ClinicSession",
+      "description": "Publicly readable non-PII queue state for a clinic session.",
+      "type": "object",
+      "properties": {
+        "sessionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10,
+          "description": "ISO date of the clinic session (YYYY-MM-DD)."
+        },
+        "lastQueueNumber": {
+          "type": "integer",
+          "description": "Highest queue number issued for this session."
+        },
+        "currentServingNumber": {
+          "type": "integer",
+          "description": "Queue number currently being served by the doctor (0 if none)."
+        },
+        "lastServedNumber": {
+          "type": "integer",
+          "description": "Most recent queue number that has completed consultation (0 if none)."
+        },
+        "servedCount": {
+          "type": "integer",
+          "description": "Total number of patients marked as served in this session."
+        },
+        "isOpen": {
+          "type": "boolean",
+          "description": "Whether queue registration is currently open for this session."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest queue state update."
+        }
+      },
+      "required": [
+        "sessionDate",
+        "lastQueueNumber",
+        "currentServingNumber",
+        "lastServedNumber",
+        "servedCount",
+        "isOpen",
+        "updatedAt"
+      ]
+    },
+    "PatientProfile": {
+      "title": "PatientProfile",
+      "description": "Patient queue identity keyed by normalized WhatsApp/mobile phone number for repeat visits and 2-hour cooldown enforcement.",
+      "type": "object",
+      "properties": {
+        "phone": {
+          "type": "string",
+          "pattern": "^[0-9]{9,15}$",
+          "minLength": 9,
+          "maxLength": 15,
+          "description": "Normalized WhatsApp/HP number used as the patient ID (e.g. 08233389901)."
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Full name of the patient."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["Laki-laki", "Perempuan"],
+          "description": "Biological sex / gender of the patient."
+        },
+        "village": {
+          "type": "string",
+          "enum": [
+            "Banyutengah",
+            "Campurejo",
+            "Dalegan",
+            "Doudo",
+            "Ketanen",
+            "Pantenan",
+            "Petung",
+            "Prupuh",
+            "Serah",
+            "Siwalan",
+            "Sukodono",
+            "Sumurber",
+            "Surowiti",
+            "Wotan"
+          ],
+          "description": "Village of origin within Kecamatan Panceng, Kabupaten Gresik."
+        },
+        "lastSessionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10,
+          "description": "Date of the patient's most recent queue registration."
+        },
+        "lastQueueNumber": {
+          "type": "integer",
+          "description": "Queue number assigned during the patient's most recent registration."
+        },
+        "lastRegisteredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the patient's most recent queue registration (used for 2-hour cooldown)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "phone",
+        "patientName",
+        "gender",
+        "village",
+        "lastSessionDate",
+        "lastQueueNumber",
+        "lastRegisteredAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PatientEmrProfile": {
+      "title": "PatientEmrProfile",
+      "description": "Staff-only standard Electronic Medical Record (RME) master patient dossier keyed by normalized phone number, isolated from public reads.",
+      "type": "object",
+      "properties": {
+        "phone": {
+          "type": "string",
+          "pattern": "^[0-9]{9,15}$",
+          "minLength": 9,
+          "maxLength": 15,
+          "description": "Normalized WhatsApp/HP number matching patientProfiles ID."
+        },
+        "rmNumber": {
+          "type": "string",
+          "pattern": "^RM-[0-9]{4,8}$",
+          "minLength": 7,
+          "maxLength": 12,
+          "description": "Standard Medical Record Number (Nomor Rekam Medis, e.g. RM-0001)."
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Full legal name of the patient."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["Laki-laki", "Perempuan"],
+          "description": "Biological sex / gender of the patient."
+        },
+        "village": {
+          "type": "string",
+          "enum": [
+            "Banyutengah",
+            "Campurejo",
+            "Dalegan",
+            "Doudo",
+            "Ketanen",
+            "Pantenan",
+            "Petung",
+            "Prupuh",
+            "Serah",
+            "Siwalan",
+            "Sukodono",
+            "Sumurber",
+            "Surowiti",
+            "Wotan"
+          ],
+          "description": "Village of origin within Kecamatan Panceng, Kabupaten Gresik."
+        },
+        "nik": {
+          "type": "string",
+          "pattern": "^[0-9]{0,16}$",
+          "minLength": 0,
+          "maxLength": 16,
+          "description": "16-digit Indonesian National ID (NIK)."
+        },
+        "birthDate": {
+          "type": "string",
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Patient date of birth (YYYY-MM-DD)."
+        },
+        "bloodType": {
+          "type": "string",
+          "enum": ["-", "A", "B", "AB", "O"],
+          "description": "ABO blood group."
+        },
+        "addressDetail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Detailed street/hamlet/RT-RW address."
+        },
+        "allergies": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250,
+          "description": "Drug or food allergies alert for clinical safety."
+        },
+        "chronicConditions": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250,
+          "description": "Past medical history or chronic conditions (e.g. Hipertensi, DM)."
+        },
+        "insuranceType": {
+          "type": "string",
+          "enum": ["Umum", "BPJS Kesehatan", "Asuransi Lain"],
+          "description": "Primary payment/insurance category."
+        },
+        "bpjsNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Optional BPJS / insurance card number."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "phone",
+        "rmNumber",
+        "patientName",
+        "gender",
+        "village",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PatientRegistration": {
+      "title": "PatientRegistration",
+      "description": "Full patient visit & standard SOAP medical record accessible only to verified clinic staff.",
+      "type": "object",
+      "properties": {
+        "sessionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10,
+          "description": "ISO date of the clinic session."
+        },
+        "queueNumber": {
+          "type": "integer",
+          "description": "Sequential queue number assigned atomically for the session."
+        },
+        "rmNumber": {
+          "type": "string",
+          "pattern": "^(RM-[0-9]{4,8})?$",
+          "minLength": 0,
+          "maxLength": 12,
+          "description": "Optional Nomor Rekam Medis snapshot on the visit."
+        },
+        "phone": {
+          "type": "string",
+          "pattern": "^[0-9]{9,15}$",
+          "minLength": 9,
+          "maxLength": 15,
+          "description": "Normalized WhatsApp/HP number of the patient."
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Full name of the patient."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["Laki-laki", "Perempuan"],
+          "description": "Gender of the patient."
+        },
+        "village": {
+          "type": "string",
+          "enum": [
+            "Banyutengah",
+            "Campurejo",
+            "Dalegan",
+            "Doudo",
+            "Ketanen",
+            "Pantenan",
+            "Petung",
+            "Prupuh",
+            "Serah",
+            "Siwalan",
+            "Sukodono",
+            "Sumurber",
+            "Surowiti",
+            "Wotan"
+          ],
+          "description": "Village of origin within Kecamatan Panceng, Kabupaten Gresik."
+        },
+        "complaint": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 300,
+          "description": "Chief medical complaint (Keluhan Utama)."
+        },
+        "anamnesis": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 600,
+          "description": "Subjective: Riwayat penyakit sekarang & anamnesis tambahan."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "waiting",
+            "in_nurse",
+            "ready_doctor",
+            "serving",
+            "ready_pharmacy",
+            "in_pharmacy",
+            "served",
+            "skipped"
+          ],
+          "description": "Current stage of the patient in the clinic workflow."
+        },
+        "ticketCode": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{4,8}$",
+          "minLength": 4,
+          "maxLength": 8,
+          "description": "Device-bound verification code generated at registration."
+        },
+        "bloodPressure": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "Blood pressure reading checked by nurse (e.g. 120/80)."
+        },
+        "bodyTemperature": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Body temperature reading checked by nurse (e.g. 36.7)."
+        },
+        "bloodSugar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "Blood sugar / glucose level checked by nurse (e.g. 115)."
+        },
+        "heartRate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 15,
+          "description": "Pulse / heart rate (x/menit)."
+        },
+        "respiratoryRate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 15,
+          "description": "Respiratory rate (x/menit)."
+        },
+        "spo2": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Oxygen saturation SpO2 (%)."
+        },
+        "weightKg": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Body weight in kg."
+        },
+        "heightCm": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Body height in cm."
+        },
+        "examinationNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Objective physical examination note by nurse/doctor."
+        },
+        "examinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when nurse vitals/notes were recorded."
+        },
+        "icd10Code": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 15,
+          "description": "Standard ICD-10 diagnosis code (e.g. J06.9, I10)."
+        },
+        "icd10Name": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 150,
+          "description": "Standard ICD-10 diagnosis label."
+        },
+        "doctorDiagnosis": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Assessment: Doctor diagnosis and clinical consultation note."
+        },
+        "medicalAction": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Plan: Medical procedure or clinical action performed."
+        },
+        "prescription": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 600,
+          "description": "Plan: Medication prescription written by the doctor for pharmacy."
+        },
+        "followUpNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Plan: Patient education and follow-up schedule advice."
+        },
+        "doctorExaminedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when doctor consultation was completed."
+        },
+        "totalPayment": {
+          "type": "integer",
+          "description": "Total pharmacy & clinic fee in IDR."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["unpaid", "paid"],
+          "description": "Whether pharmacy bill has been paid."
+        },
+        "pharmacyNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Pharmacy dispensing or dosage instruction note."
+        },
+        "dispensedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when medicine was handed over and paid."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the patient registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the registration was last updated."
+        }
+      },
+      "required": [
+        "sessionDate",
+        "queueNumber",
+        "phone",
+        "patientName",
+        "gender",
+        "village",
+        "complaint",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicQueueItem": {
+      "title": "PublicQueueItem",
+      "description": "Privacy-masked public queue entry displayed on the main clinic page without exposing raw PII.",
+      "type": "object",
+      "properties": {
+        "sessionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "queueNumber": {
+          "type": "integer"
+        },
+        "maskedName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "maskedPhone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 20
+        },
+        "maskedComplaint": {
+          "type": "string",
+          "enum": ["****"]
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["Laki-laki", "Perempuan"]
+        },
+        "village": {
+          "type": "string",
+          "enum": [
+            "Banyutengah",
+            "Campurejo",
+            "Dalegan",
+            "Doudo",
+            "Ketanen",
+            "Pantenan",
+            "Petung",
+            "Prupuh",
+            "Serah",
+            "Siwalan",
+            "Sukodono",
+            "Sumurber",
+            "Surowiti",
+            "Wotan"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "waiting",
+            "in_nurse",
+            "ready_doctor",
+            "serving",
+            "ready_pharmacy",
+            "in_pharmacy",
+            "served",
+            "skipped"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionDate",
+        "queueNumber",
+        "maskedName",
+        "maskedPhone",
+        "maskedComplaint",
+        "gender",
+        "village",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized clinic staff user document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Email or synthetic username email of the clinic staff member."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "suster", "dokter", "apoteker"],
+          "description": "Staff role identifier."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional friendly name of the staff member."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when staff access was granted."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "ClinicScheduleSettings": {
+      "title": "ClinicScheduleSettings",
+      "description": "Publicly readable non-PII clinic open days configuration managed by verified admins.",
+      "type": "object",
+      "properties": {
+        "openDays": {
+          "type": "array",
+          "description": "Day-of-week numbers (0=Minggu .. 6=Sabtu) when the clinic is open.",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when schedule settings were last updated."
+        }
+      },
+      "required": ["openDays", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/clinicSessions/{sessionDate}": {
+      "schema": { "$ref": "#/entities/ClinicSession" },
+      "description": "Non-PII clinic queue counter and serving status per date."
+    },
+    "/patientProfiles/{phone}": {
+      "schema": { "$ref": "#/entities/PatientProfile" },
+      "description": "Patient queue identity keyed by normalized WhatsApp/HP number for repeat-visit autofill and 2-hour cooldown."
+    },
+    "/patientEmrProfiles/{phone}": {
+      "schema": { "$ref": "#/entities/PatientEmrProfile" },
+      "description": "Staff-only master EMR patient dossier (No. RM, NIK, birthDate, bloodType, allergies, chronicConditions, insuranceType)."
+    },
+    "/registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/PatientRegistration" },
+      "description": "Full patient visits and SOAP medical records accessible only to verified clinic staff."
+    },
+    "/publicQueue/{registrationId}": {
+      "schema": { "$ref": "#/entities/PublicQueueItem" },
+      "description": "Privacy-masked public queue display entries."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Clinic admin and staff allowlist documents."
+    },
+    "/clinicSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/ClinicScheduleSettings" },
+      "description": "Publicly readable non-PII clinic open-days settings (document ID: schedule)."
+    }
+  }
+}
