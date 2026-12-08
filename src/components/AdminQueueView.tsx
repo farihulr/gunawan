@@ -26,6 +26,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Eye,
@@ -257,6 +258,7 @@ export function AdminQueueView({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const [expandedPatientIds, setExpandedPatientIds] = useState<Record<string, boolean>>({});
 
   const togglePatientExpanded = (patientId: string) => {
@@ -612,6 +614,19 @@ export function AdminQueueView({
       );
     });
   }, [registrations, statusFilter, searchQuery, emrByPhone]);
+
+  const QUEUE_PAGE_SIZE = 10;
+  const totalQueuePages = Math.max(1, Math.ceil(filteredRegistrations.length / QUEUE_PAGE_SIZE));
+  const safeQueuePage = Math.min(currentPage, totalQueuePages);
+  const queueStartIndex = (safeQueuePage - 1) * QUEUE_PAGE_SIZE;
+  const paginatedRegistrations = useMemo(
+    () => filteredRegistrations.slice(queueStartIndex, queueStartIndex + QUEUE_PAGE_SIZE),
+    [filteredRegistrations, queueStartIndex]
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, searchQuery, selectedDate, adminStationPreview]);
 
   const openModalForStage = (patient: PatientRegistration, stage: ActiveModalStage) => {
     setEditingPatientId(patient.id);
@@ -3152,7 +3167,7 @@ export function AdminQueueView({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {filteredRegistrations.map((patient) => {
+                {paginatedRegistrations.map((patient) => {
                   const patientEmr = patient.phone ? emrByPhone.get(patient.phone) : undefined;
                   const displayRm = patient.rmNumber || patientEmr?.rmNumber || '';
                   const bmiInfo = calculateBmi(patient.weightKg, patient.heightCm);
@@ -3642,6 +3657,78 @@ export function AdminQueueView({
                   </div>
                   );
                 })}
+              </div>
+            )}
+            {!loadingList && filteredRegistrations.length > 0 && (
+              <div className="px-4 sm:px-6 lg:px-7 py-3.5 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <p className="text-xs lg:text-[13px] text-slate-600 tabular-nums">
+                  Menampilkan{' '}
+                  <span className="font-semibold text-slate-900">
+                    {queueStartIndex + 1}–
+                    {Math.min(queueStartIndex + QUEUE_PAGE_SIZE, filteredRegistrations.length)}
+                  </span>{' '}
+                  dari{' '}
+                  <span className="font-semibold text-slate-900">
+                    {filteredRegistrations.length}
+                  </span>{' '}
+                  pasien
+                </p>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeQueuePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Sebelumnya</span>
+                  </button>
+
+                  {Array.from({ length: totalQueuePages }, (_, idx) => idx + 1)
+                    .filter((pageNum) => {
+                      if (totalQueuePages <= 7) return true;
+                      return (
+                        pageNum === 1 ||
+                        pageNum === totalQueuePages ||
+                        Math.abs(pageNum - safeQueuePage) <= 1
+                      );
+                    })
+                    .map((pageNum, idx, arr) => {
+                      const prevPage = idx > 0 ? arr[idx - 1] : null;
+                      const showEllipsis = prevPage !== null && pageNum - prevPage > 1;
+                      const isActive = pageNum === safeQueuePage;
+                      return (
+                        <span key={pageNum} className="inline-flex items-center gap-1.5">
+                          {showEllipsis && (
+                            <span className="px-1 text-xs text-slate-400 select-none">…</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setCurrentPage(pageNum)}
+                            aria-current={isActive ? 'page' : undefined}
+                            className={`min-w-[38px] min-h-[38px] px-2.5 rounded-xl text-xs font-mono font-semibold tabular-nums transition-colors ${
+                              isActive
+                                ? 'bg-teal-700 text-white border border-teal-700'
+                                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {pageNum}
+                          </button>
+                        </span>
+                      );
+                    })}
+
+                  <button
+                    type="button"
+                    disabled={safeQueuePage >= totalQueuePages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalQueuePages, p + 1))}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <span>Berikutnya</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             )}
           </section>

@@ -195,8 +195,8 @@ function QueueAppShell() {
       {/* Top Bar: non-fixed on mobile to respect 15% sticky viewport budget; clean 3-zone header on desktop */}
       <header className="no-print bg-white border-b border-slate-200">
         <div
-          className={`mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-6 transition-[max-width] duration-200 ${
-            activeTab === 'admin' ? 'max-w-7xl lg:px-8' : 'max-w-5xl'
+          className={`mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-6 ${
+            activeTab === 'admin' ? 'max-w-5xl lg:max-w-none lg:px-8 xl:px-10' : 'max-w-5xl'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -235,7 +235,9 @@ function QueueAppShell() {
 
       <main
         className={`mx-auto px-4 sm:px-6 py-5 sm:py-8 ${
-          activeTab === 'admin' ? 'max-w-7xl lg:px-8 lg:py-7' : 'max-w-5xl'
+          activeTab === 'admin'
+            ? 'max-w-5xl lg:max-w-none lg:px-8 xl:px-10 lg:py-7'
+            : 'max-w-5xl'
         }`}
       >
         {activeTab === 'patient' ? (

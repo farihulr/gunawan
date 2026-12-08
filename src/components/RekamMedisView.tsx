@@ -13,6 +13,8 @@ import {
   AlertTriangle,
   CalendarPlus,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   Pencil,
   Printer,
@@ -85,6 +87,7 @@ export function RekamMedisView({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<EmrFilter>('all');
+  const [directoryPage, setDirectoryPage] = useState(1);
   const [selectedPhone, setSelectedPhone] = useState<string>('');
 
   const [visits, setVisits] = useState<PatientRegistration[]>([]);
@@ -147,6 +150,24 @@ export function RekamMedisView({
       );
     });
   }, [emrProfiles, filterMode, searchQuery]);
+
+  const EMR_PAGE_SIZE = 10;
+
+  useEffect(() => {
+    setDirectoryPage(1);
+  }, [searchQuery, filterMode]);
+
+  const totalDirectoryPages = Math.max(1, Math.ceil(filteredProfiles.length / EMR_PAGE_SIZE));
+  const safeDirectoryPage = Math.min(directoryPage, totalDirectoryPages);
+  const directoryStartIndex = (safeDirectoryPage - 1) * EMR_PAGE_SIZE;
+  const paginatedProfiles = useMemo(
+    () =>
+      filteredProfiles.slice(
+        directoryStartIndex,
+        directoryStartIndex + EMR_PAGE_SIZE
+      ),
+    [filteredProfiles, directoryStartIndex]
+  );
 
   // Select first patient automatically when list loads
   useEffect(() => {
@@ -438,55 +459,88 @@ export function RekamMedisView({
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-[560px] lg:max-h-[calc(100vh-270px)] overflow-y-auto pr-0.5">
-              {filteredProfiles.map((patient) => {
-                const isSelected = !isCreatingNewRm && selectedPhone === patient.phone;
-                const pAge = calculateAgeYears(patient.birthDate);
-                return (
-                  <button
-                    key={patient.phone}
-                    type="button"
-                    onClick={() => {
-                      setIsCreatingNewRm(false);
-                      setIsEditingProfile(false);
-                      setProfileFeedback(null);
-                      setSelectedPhone(patient.phone);
-                    }}
-                    className={`w-full text-left py-3 lg:py-3.5 px-3 rounded-xl transition-colors flex items-start justify-between gap-2.5 ${
-                      isSelected ? 'bg-teal-50/90 border border-teal-200' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[11px] lg:text-xs font-bold text-teal-800">
-                          {patient.rmNumber}
-                        </span>
-                        <span className="text-xs text-slate-300">·</span>
-                        <span className="text-sm lg:text-[15px] font-bold text-slate-900 truncate">
-                          {patient.patientName}
-                        </span>
+            <>
+              <div className="divide-y divide-slate-100">
+                {paginatedProfiles.map((patient) => {
+                  const isSelected = !isCreatingNewRm && selectedPhone === patient.phone;
+                  const pAge = calculateAgeYears(patient.birthDate);
+                  return (
+                    <button
+                      key={patient.phone}
+                      type="button"
+                      onClick={() => {
+                        setIsCreatingNewRm(false);
+                        setIsEditingProfile(false);
+                        setProfileFeedback(null);
+                        setSelectedPhone(patient.phone);
+                      }}
+                      className={`w-full text-left py-3 lg:py-3.5 px-3 rounded-xl transition-colors flex items-start justify-between gap-2.5 ${
+                        isSelected ? 'bg-teal-50/90 border border-teal-200' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[11px] lg:text-xs font-bold text-teal-800">
+                            {patient.rmNumber}
+                          </span>
+                          <span className="text-xs text-slate-300">·</span>
+                          <span className="text-sm lg:text-[15px] font-bold text-slate-900 truncate">
+                            {patient.patientName}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 truncate">
+                          {patient.gender}
+                          {pAge !== null ? ` · ${pAge} thn` : ''} · Desa {patient.village}
+                        </p>
+                        <p className="text-[11px] lg:text-xs font-mono text-slate-500 tabular-nums">
+                          {patient.phone}
+                          {patient.insuranceType === 'BPJS Kesehatan' ? ' · BPJS' : ''}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-500 truncate">
-                        {patient.gender}
-                        {pAge !== null ? ` · ${pAge} thn` : ''} · Desa {patient.village}
-                      </p>
-                      <p className="text-[11px] lg:text-xs font-mono text-slate-500 tabular-nums">
-                        {patient.phone}
-                        {patient.insuranceType === 'BPJS Kesehatan' ? ' · BPJS' : ''}
-                      </p>
-                    </div>
-                    {patient.allergies?.trim() && (
-                      <span
-                        title={`Alergi: ${patient.allergies}`}
-                        className="text-[10px] font-semibold text-rose-800 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded shrink-0"
-                      >
-                        Alergi
-                      </span>
-                    )}
+                      {patient.allergies?.trim() && (
+                        <span
+                          title={`Alergi: ${patient.allergies}`}
+                          className="text-[10px] font-semibold text-rose-800 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded shrink-0"
+                        >
+                          Alergi
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600">
+                <span className="tabular-nums">
+                  {directoryStartIndex + 1}–
+                  {Math.min(directoryStartIndex + EMR_PAGE_SIZE, filteredProfiles.length)} dari{' '}
+                  {filteredProfiles.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeDirectoryPage <= 1}
+                    onClick={() => setDirectoryPage((p) => Math.max(1, p - 1))}
+                    aria-label="Halaman sebelumnya"
+                    className="min-w-[34px] min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 inline-flex items-center justify-center transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
                   </button>
-                );
-              })}
-            </div>
+                  <span className="px-1.5 font-mono font-semibold text-slate-800 tabular-nums">
+                    {safeDirectoryPage}/{totalDirectoryPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeDirectoryPage >= totalDirectoryPages}
+                    onClick={() => setDirectoryPage((p) => Math.min(totalDirectoryPages, p + 1))}
+                    aria-label="Halaman berikutnya"
+                    className="min-w-[34px] min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 inline-flex items-center justify-center transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </>
           )}
         </section>
 
