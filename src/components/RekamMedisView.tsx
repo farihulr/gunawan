@@ -138,6 +138,9 @@ function formatShortWibDateTime(date: Date | null, sessionDate: string): string 
 }
 
 const EMR_PAGE_SIZE = 20;
+const SOAP_PAGE_SIZE = 3;
+const ICD10_PAGE_SIZE = 10;
+const SATUSEHAT_PAGE_SIZE = 10;
 
 export function RekamMedisView({
   emrCache,
@@ -218,6 +221,9 @@ export function RekamMedisView({
   const [expandedSoapIds, setExpandedSoapIds] = useState<
     Record<string, boolean>
   >({});
+  const [soapPage, setSoapPage] = useState(1);
+  const [icd10Page, setIcd10Page] = useState(1);
+  const [satusehatPage, setSatusehatPage] = useState(1);
 
   // Quick ICD-10 diagnosis add/edit inside RME
   const [quickIcdSearch, setQuickIcdSearch] = useState('');
@@ -527,6 +533,9 @@ export function RekamMedisView({
     setSatusehatFeedback(null);
     setShowAddDiagPanel(false);
     setExpandedFhirVisitId(null);
+    setSoapPage(1);
+    setIcd10Page(1);
+    setSatusehatPage(1);
 
     if (!selectedPatient) {
       setVisits([]);
@@ -1234,6 +1243,113 @@ export function RekamMedisView({
   ).length;
   const pendingVisitsCount = visits.length - syncedVisitsCount;
   const latestSummaryVisit = visits[0] ?? null;
+
+  const totalSoapPages = Math.max(1, Math.ceil(visits.length / SOAP_PAGE_SIZE));
+  const safeSoapPage = Math.min(soapPage, totalSoapPages);
+  const paginatedSoapVisits = visits.slice(
+    (safeSoapPage - 1) * SOAP_PAGE_SIZE,
+    safeSoapPage * SOAP_PAGE_SIZE
+  );
+
+  const totalIcd10Pages = Math.max(1, Math.ceil(visits.length / ICD10_PAGE_SIZE));
+  const safeIcd10Page = Math.min(icd10Page, totalIcd10Pages);
+  const paginatedIcd10Visits = visits.slice(
+    (safeIcd10Page - 1) * ICD10_PAGE_SIZE,
+    safeIcd10Page * ICD10_PAGE_SIZE
+  );
+
+  const totalSatusehatPages = Math.max(
+    1,
+    Math.ceil(visits.length / SATUSEHAT_PAGE_SIZE)
+  );
+  const safeSatusehatPage = Math.min(satusehatPage, totalSatusehatPages);
+  const paginatedSatusehatVisits = visits.slice(
+    (safeSatusehatPage - 1) * SATUSEHAT_PAGE_SIZE,
+    safeSatusehatPage * SATUSEHAT_PAGE_SIZE
+  );
+
+  const renderDossierPagination = (
+    currentPage: number,
+    totalPages: number,
+    totalItems: number,
+    pageSize: number,
+    itemLabel: string,
+    onPageChange: (page: number) => void
+  ) => {
+    if (totalItems <= pageSize) return null;
+    const startIdx = (currentPage - 1) * pageSize + 1;
+    const endIdx = Math.min(currentPage * pageSize, totalItems);
+    return (
+      <div className="no-print pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-slate-600">
+        <p className="tabular-nums">
+          Menampilkan{' '}
+          <span className="font-semibold text-slate-900">
+            {startIdx}–{endIdx}
+          </span>{' '}
+          dari <span className="font-semibold text-slate-900">{totalItems}</span>{' '}
+          {itemLabel}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={currentPage <= 1}
+            onClick={() => onPageChange(Math.max(1, currentPage - 1))}
+            aria-label="Halaman sebelumnya"
+            className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>Sebelumnya</span>
+          </button>
+
+          {Array.from({ length: totalPages }, (_, idx) => idx + 1)
+            .filter((pageNum) => {
+              if (totalPages <= 7) return true;
+              return (
+                pageNum === 1 ||
+                pageNum === totalPages ||
+                Math.abs(pageNum - currentPage) <= 1
+              );
+            })
+            .map((pageNum, idx, arr) => {
+              const prevPage = idx > 0 ? arr[idx - 1] : null;
+              const showEllipsis = prevPage !== null && pageNum - prevPage > 1;
+              const isActive = pageNum === currentPage;
+              return (
+                <span key={pageNum} className="inline-flex items-center gap-1.5">
+                  {showEllipsis && (
+                    <span className="px-1 text-slate-400 select-none">…</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onPageChange(pageNum)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`min-w-[34px] min-h-[34px] px-2 rounded-lg font-mono font-semibold tabular-nums transition-colors ${
+                      isActive
+                        ? 'bg-teal-700 text-white border border-teal-700'
+                        : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-200'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                </span>
+              );
+            })}
+
+          <button
+            type="button"
+            disabled={currentPage >= totalPages}
+            onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
+            aria-label="Halaman berikutnya"
+            className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>Berikutnya</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -2279,89 +2395,109 @@ export function RekamMedisView({
                       Belum ada riwayat diagnosa ICD-10 untuk pasien ini.
                     </div>
                   ) : (
-                    <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
-                      {visits.map((v) => {
-                        const isSynced = v.satusehatStatus === 'synced';
-                        const isSyncingThis = syncingVisitId === v.id;
-                        const diagLabel = v.icd10Code
-                          ? `${v.icd10Code} - ${v.icd10Name || v.doctorDiagnosis || v.complaint}`
-                          : v.doctorDiagnosis || `Keluhan: ${v.complaint}`;
+                    <div className="space-y-3">
+                      <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+                        {paginatedIcd10Visits.map((v) => {
+                          const isSynced = v.satusehatStatus === 'synced';
+                          const isSyncingThis = syncingVisitId === v.id;
+                          const diagLabel = v.icd10Code
+                            ? `${v.icd10Code} - ${v.icd10Name || v.doctorDiagnosis || v.complaint}`
+                            : v.doctorDiagnosis || `Keluhan: ${v.complaint}`;
 
-                        const visitDoctorLabel =
-                          v.doctorName?.trim() ||
-                          (v.icd10Code ||
-                          v.doctorDiagnosis ||
-                          v.doctorExaminedAt
-                            ? clinicProfile.clinicName || CLINIC_NAME
-                            : '—');
+                          const visitDoctorLabel =
+                            v.doctorName?.trim() ||
+                            (v.icd10Code ||
+                            v.doctorDiagnosis ||
+                            v.doctorExaminedAt
+                              ? clinicProfile.clinicName || CLINIC_NAME
+                              : '—');
 
-                        return (
-                          <div
-                            key={v.id}
-                            className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 transition-colors text-xs"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <p className="font-semibold text-slate-900 truncate">
-                                {diagLabel}
-                              </p>
-                              <p className="text-[11px] text-slate-500 mt-0.5 sm:hidden">
-                                {visitDoctorLabel} ·{' '}
+                          return (
+                            <div
+                              key={v.id}
+                              className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 transition-colors text-xs"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-slate-900 truncate">
+                                  {diagLabel}
+                                </p>
+                                <p className="text-[11px] text-slate-500 mt-0.5 sm:hidden">
+                                  {visitDoctorLabel} ·{' '}
+                                  {formatShortWibDateTime(
+                                    v.doctorExaminedAt || v.createdAt,
+                                    v.sessionDate
+                                  )}
+                                </p>
+                              </div>
+
+                              <div className="hidden sm:block text-slate-600 shrink-0 w-36 truncate">
+                                {visitDoctorLabel}
+                              </div>
+
+                              <div className="hidden sm:block font-mono text-[11px] text-slate-500 tabular-nums shrink-0 w-32">
                                 {formatShortWibDateTime(
                                   v.doctorExaminedAt || v.createdAt,
                                   v.sessionDate
                                 )}
-                              </p>
-                            </div>
+                              </div>
 
-                            <div className="hidden sm:block text-slate-600 shrink-0 w-36 truncate">
-                              {visitDoctorLabel}
+                              <div className="shrink-0 no-print">
+                                {isSynced ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const targetIdx = visits.findIndex(
+                                        (item) => item.id === v.id
+                                      );
+                                      if (targetIdx >= 0) {
+                                        setSatusehatPage(
+                                          Math.floor(
+                                            targetIdx / SATUSEHAT_PAGE_SIZE
+                                          ) + 1
+                                        );
+                                      }
+                                      setDossierTab('satusehat');
+                                      setExpandedFhirVisitId(v.id);
+                                    }}
+                                    title="Lihat detail bundle FHIR SATUSEHAT Sandbox"
+                                    className="min-h-[32px] px-2.5 py-1 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Synced (SATUSEHAT)</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isSyncingThis || syncingAll}
+                                    onClick={() => void handleSyncVisitSatusehat(v)}
+                                    title="Sinkronkan kunjungan ini ke SATUSEHAT Sandbox (cek NIK KTP)"
+                                    className="min-h-[32px] px-2.5 py-1 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+                                  >
+                                    <RefreshCw
+                                      className={`w-3.5 h-3.5 ${
+                                        isSyncingThis ? 'animate-spin' : ''
+                                      }`}
+                                    />
+                                    <span>
+                                      {isSyncingThis
+                                        ? 'Sync Sandbox...'
+                                        : 'Pending Sync'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
-
-                            <div className="hidden sm:block font-mono text-[11px] text-slate-500 tabular-nums shrink-0 w-32">
-                              {formatShortWibDateTime(
-                                v.doctorExaminedAt || v.createdAt,
-                                v.sessionDate
-                              )}
-                            </div>
-
-                            <div className="shrink-0 no-print">
-                              {isSynced ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDossierTab('satusehat');
-                                    setExpandedFhirVisitId(v.id);
-                                  }}
-                                  title="Lihat detail bundle FHIR SATUSEHAT Sandbox"
-                                  className="min-h-[32px] px-2.5 py-1 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Synced (SATUSEHAT)</span>
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={isSyncingThis || syncingAll}
-                                  onClick={() => void handleSyncVisitSatusehat(v)}
-                                  title="Sinkronkan kunjungan ini ke SATUSEHAT Sandbox (cek NIK KTP)"
-                                  className="min-h-[32px] px-2.5 py-1 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
-                                >
-                                  <RefreshCw
-                                    className={`w-3.5 h-3.5 ${
-                                      isSyncingThis ? 'animate-spin' : ''
-                                    }`}
-                                  />
-                                  <span>
-                                    {isSyncingThis
-                                      ? 'Sync Sandbox...'
-                                      : 'Pending Sync'}
-                                  </span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
+                      {renderDossierPagination(
+                        safeIcd10Page,
+                        totalIcd10Pages,
+                        visits.length,
+                        ICD10_PAGE_SIZE,
+                        'diagnosa',
+                        setIcd10Page
+                      )}
                     </div>
                   )}
 
@@ -2420,7 +2556,9 @@ export function RekamMedisView({
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {visits.map((v, idx) => {
+                      {paginatedSoapVisits.map((v, idx) => {
+                        const globalIdx =
+                          (safeSoapPage - 1) * SOAP_PAGE_SIZE + idx;
                         const bmi = calculateBmi(v.weightKg, v.heightCm);
                         const isSynced = v.satusehatStatus === 'synced';
                         const isSoapOpen = Boolean(expandedSoapIds[v.id]);
@@ -2461,7 +2599,7 @@ export function RekamMedisView({
                                     <span className="text-xs font-bold text-slate-900">
                                       {formatSessionDateShort(v.sessionDate)}
                                     </span>
-                                    {idx === 0 && (
+                                    {globalIdx === 0 && (
                                       <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800">
                                         Terbaru
                                       </span>
@@ -2703,6 +2841,14 @@ export function RekamMedisView({
                           </article>
                         );
                       })}
+                      {renderDossierPagination(
+                        safeSoapPage,
+                        totalSoapPages,
+                        visits.length,
+                        SOAP_PAGE_SIZE,
+                        'kunjungan SOAP',
+                        setSoapPage
+                      )}
                     </div>
                   )}
                 </div>
@@ -2782,7 +2928,7 @@ export function RekamMedisView({
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      {visits.map((v) => {
+                      {paginatedSatusehatVisits.map((v) => {
                         const isSynced = v.satusehatStatus === 'synced';
                         const isExpanded = expandedFhirVisitId === v.id;
                         const previewBundle = isExpanded
@@ -2887,6 +3033,14 @@ export function RekamMedisView({
                           </div>
                         );
                       })}
+                      {renderDossierPagination(
+                        safeSatusehatPage,
+                        totalSatusehatPages,
+                        visits.length,
+                        SATUSEHAT_PAGE_SIZE,
+                        'riwayat SATUSEHAT',
+                        setSatusehatPage
+                      )}
                     </div>
                   )}
                 </div>
