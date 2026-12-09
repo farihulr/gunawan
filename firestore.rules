@@ -696,11 +696,13 @@ service cloud.firestore {
 
       allow create: if isValidId(registrationId) && (
         (
+          ('status' in incoming()) &&
+          ('createdAt' in incoming()) &&
+          incoming().status == 'waiting' &&
+          incoming().createdAt == request.time &&
           isValidRegistrationCreateSchema(incoming()) &&
           registrationId == (incoming().sessionDate + '_' + string(incoming().queueNumber)) &&
-          incoming().updatedAt == request.time &&
-          incoming().status == 'waiting' &&
-          incoming().createdAt == request.time && (
+          incoming().updatedAt == request.time && (
             isClinicalStaff() || (
               !('rmNumber' in incoming()) &&
               getAfter(/databases/$(database)/documents/clinicSessions/$(incoming().sessionDate)).data.lastQueueNumber == incoming().queueNumber &&

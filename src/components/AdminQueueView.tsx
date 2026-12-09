@@ -2648,6 +2648,25 @@ export function AdminQueueView({
       });
     });
 
+    const commitSingleDocsInParallel = async (
+      colName: string,
+      items: Array<{ id: string; payload: Record<string, unknown> }>,
+      concurrency = 5
+    ) => {
+      for (let i = 0; i < items.length; i += concurrency) {
+        const slice = items.slice(i, i + concurrency);
+        await Promise.all(
+          slice.map(async (item) => {
+            try {
+              await setDoc(doc(db, colName, item.id), item.payload);
+            } catch (err) {
+              handleFirestoreError(err, OperationType.WRITE, `${colName}/${item.id}`);
+            }
+          })
+        );
+      }
+    };
+
     const commitInChunks = async (
       colName: string,
       items: Array<{ id: string; payload: Record<string, unknown> }>,
@@ -2667,8 +2686,9 @@ export function AdminQueueView({
       }
     };
 
-    // Commit in small batches so each Firestore request stays well below the 1,000-expression evaluation limit
-    await commitInChunks('registrations', registrationWrites, 2);
+    // Write registrations individually (parallelized) and other collections in small chunks
+    // so every Firestore request stays well below the 1,000-expression evaluation limit
+    await commitSingleDocsInParallel('registrations', registrationWrites, 5);
     await commitInChunks('publicQueue', publicQueueWrites, 5);
     await commitInChunks('patientProfiles', patientProfileWrites, 5);
     await commitInChunks('patientEmrProfiles', patientEmrWrites, 4);
