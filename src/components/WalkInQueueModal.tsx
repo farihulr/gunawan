@@ -6,9 +6,6 @@ import {
   formatQueueNumber,
   generateTicketCode,
   isValidPhoneNumber,
-  maskComplaint,
-  maskName,
-  maskPhone,
   normalizePhoneNumber,
   PANCENG_VILLAGES,
   type PancengVillage,
@@ -32,7 +29,11 @@ import {
 } from '../types/queue';
 import { writeAuditLog } from '../utils/auditTrail';
 import { fetchNextRmNumberFromServer, fetchSingleEmrProfile } from '../utils/emrCache';
-import { applyNewRegistrationToSummary } from '../utils/queueSummary';
+import {
+  applyNewRegistrationToSummary,
+  safeMaskedName,
+  safeMaskedPhone,
+} from '../utils/queueSummary';
 
 interface WalkInQueueModalProps {
   isOpen: boolean;
@@ -224,7 +225,6 @@ export function WalkInQueueModal({
         const nextNumber = currentLast + 1;
         const regId = `${sessionDate}_${nextNumber}`;
         const regRef = doc(db, 'registrations', regId);
-        const publicRef = doc(db, 'publicQueue', regId);
 
         if (sessionSnap.exists()) {
           tx.update(sessionRef, {
@@ -308,21 +308,8 @@ export function WalkInQueueModal({
           updatedAt: serverTimestamp(),
         });
 
-        const maskedPatientName = maskName(cleanName);
-        const maskedPatientPhone = maskPhone(normalizedPhone);
-
-        tx.set(publicRef, {
-          sessionDate,
-          queueNumber: nextNumber,
-          maskedName: maskedPatientName,
-          maskedPhone: maskedPatientPhone,
-          maskedComplaint: maskComplaint(),
-          gender,
-          village,
-          status: 'waiting',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        const maskedPatientName = safeMaskedName(cleanName);
+        const maskedPatientPhone = safeMaskedPhone(normalizedPhone);
 
         tx.set(
           summaryRef,

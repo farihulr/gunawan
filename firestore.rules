@@ -200,6 +200,47 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidRegistrationCreateSchema(data) {
+      return data.keys().hasAll([
+          'sessionDate',
+          'queueNumber',
+          'phone',
+          'patientName',
+          'gender',
+          'village',
+          'complaint',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionDate',
+          'queueNumber',
+          'rmNumber',
+          'phone',
+          'patientName',
+          'gender',
+          'village',
+          'complaint',
+          'status',
+          'ticketCode',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidDateId(data.sessionDate) &&
+        data.queueNumber is int && data.queueNumber >= 1 && data.queueNumber <= 1000 &&
+        (!('rmNumber' in data) || (data.rmNumber is string && data.rmNumber.size() <= 12 && data.rmNumber.matches('^(RM-[0-9]{4,8})?$'))) &&
+        isValidPhoneId(data.phone) &&
+        data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 80 &&
+        isValidGender(data.gender) &&
+        isPancengVillage(data.village) &&
+        data.complaint is string && data.complaint.size() >= 3 && data.complaint.size() <= 300 &&
+        isValidWorkflowStatus(data.status) &&
+        (!('ticketCode' in data) || (data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 8 && data.ticketCode.matches('^[A-Z0-9]+$'))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidRegistrationSchema(data) {
       return data.keys().hasAll([
           'sessionDate',
@@ -393,14 +434,14 @@ service cloud.firestore {
         ]) &&
         isValidDateId(data.sessionDate) &&
         data.sedangDilayani is map &&
-        data.sedangDilayani.keys().hasAll(['queueNumber', 'maskedName', 'roomLabel']) &&
+        data.sedangDilayani.size() == 3 &&
         data.sedangDilayani.keys().hasOnly(['queueNumber', 'maskedName', 'roomLabel']) &&
         data.sedangDilayani.queueNumber is int && data.sedangDilayani.queueNumber >= 0 && data.sedangDilayani.queueNumber <= 1000 &&
         data.sedangDilayani.maskedName is string && data.sedangDilayani.maskedName.size() <= 80 &&
         (data.sedangDilayani.maskedName == '' || data.sedangDilayani.maskedName.matches('^.*\\*+.*$')) &&
         data.sedangDilayani.roomLabel is string && data.sedangDilayani.roomLabel.size() <= 40 &&
         data.berikutnya is map &&
-        data.berikutnya.keys().hasAll(['title', 'queueNumber', 'maskedName', 'countLabel']) &&
+        data.berikutnya.size() == 4 &&
         data.berikutnya.keys().hasOnly(['title', 'queueNumber', 'maskedName', 'countLabel']) &&
         data.berikutnya.title is string && data.berikutnya.title.size() <= 40 &&
         data.berikutnya.queueNumber is int && data.berikutnya.queueNumber >= 0 && data.berikutnya.queueNumber <= 1000 &&
@@ -408,17 +449,17 @@ service cloud.firestore {
         (data.berikutnya.maskedName == '' || data.berikutnya.maskedName.matches('^.*\\*+.*$')) &&
         data.berikutnya.countLabel is string && data.berikutnya.countLabel.size() <= 40 &&
         data.mejaSuster is map &&
-        data.mejaSuster.keys().hasAll(['queueNumber', 'waitingCount']) &&
+        data.mejaSuster.size() == 2 &&
         data.mejaSuster.keys().hasOnly(['queueNumber', 'waitingCount']) &&
         data.mejaSuster.queueNumber is int && data.mejaSuster.queueNumber >= 0 && data.mejaSuster.queueNumber <= 1000 &&
         data.mejaSuster.waitingCount is int && data.mejaSuster.waitingCount >= 0 && data.mejaSuster.waitingCount <= 1000 &&
         data.ruangDokter is map &&
-        data.ruangDokter.keys().hasAll(['queueNumber', 'readyCount']) &&
+        data.ruangDokter.size() == 2 &&
         data.ruangDokter.keys().hasOnly(['queueNumber', 'readyCount']) &&
         data.ruangDokter.queueNumber is int && data.ruangDokter.queueNumber >= 0 && data.ruangDokter.queueNumber <= 1000 &&
         data.ruangDokter.readyCount is int && data.ruangDokter.readyCount >= 0 && data.ruangDokter.readyCount <= 1000 &&
         data.loketApotek is map &&
-        data.loketApotek.keys().hasAll(['queueNumber', 'readyCount']) &&
+        data.loketApotek.size() == 2 &&
         data.loketApotek.keys().hasOnly(['queueNumber', 'readyCount']) &&
         data.loketApotek.queueNumber is int && data.loketApotek.queueNumber >= 0 && data.loketApotek.queueNumber <= 1000 &&
         data.loketApotek.readyCount is int && data.loketApotek.readyCount >= 0 && data.loketApotek.readyCount <= 1000 &&
@@ -653,55 +694,31 @@ service cloud.firestore {
       allow get: if isStaff() && isValidId(registrationId);
       allow list: if isStaff();
 
-      allow create: if isValidId(registrationId) &&
-        isValidRegistrationSchema(incoming()) &&
-        ('phone' in incoming()) &&
-        isValidPhoneId(incoming().phone) &&
-        ('gender' in incoming()) &&
-        registrationId == (incoming().sessionDate + '_' + string(incoming().queueNumber)) &&
-        incoming().updatedAt == request.time && (
-          isAdmin() || (
-            incoming().status == 'waiting' &&
-            incoming().createdAt == request.time && (
-              (
-                isClinicalStaff() &&
-                incoming().keys().hasOnly([
-                  'sessionDate',
-                  'queueNumber',
-                  'rmNumber',
-                  'phone',
-                  'patientName',
-                  'gender',
-                  'village',
-                  'complaint',
-                  'status',
-                  'ticketCode',
-                  'createdAt',
-                  'updatedAt'
-                ])
-              ) || (
-                incoming().keys().hasOnly([
-                  'sessionDate',
-                  'queueNumber',
-                  'phone',
-                  'patientName',
-                  'gender',
-                  'village',
-                  'complaint',
-                  'status',
-                  'ticketCode',
-                  'createdAt',
-                  'updatedAt'
-                ]) &&
-                getAfter(/databases/$(database)/documents/clinicSessions/$(incoming().sessionDate)).data.lastQueueNumber == incoming().queueNumber &&
-                getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastRegisteredAt == request.time &&
-                getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastQueueNumber == incoming().queueNumber &&
-                existsAfter(/databases/$(database)/documents/publicQueue/$(registrationId)) &&
-                existsAfter(/databases/$(database)/documents/queue_summary/$(incoming().sessionDate))
-              )
+      allow create: if isValidId(registrationId) && (
+        (
+          isValidRegistrationCreateSchema(incoming()) &&
+          registrationId == (incoming().sessionDate + '_' + string(incoming().queueNumber)) &&
+          incoming().updatedAt == request.time &&
+          incoming().status == 'waiting' &&
+          incoming().createdAt == request.time && (
+            isClinicalStaff() || (
+              !('rmNumber' in incoming()) &&
+              getAfter(/databases/$(database)/documents/clinicSessions/$(incoming().sessionDate)).data.lastQueueNumber == incoming().queueNumber &&
+              getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastRegisteredAt == request.time &&
+              getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastQueueNumber == incoming().queueNumber &&
+              existsAfter(/databases/$(database)/documents/queue_summary/$(incoming().sessionDate))
             )
           )
-        );
+        ) || (
+          isAdmin() &&
+          isValidRegistrationSchema(incoming()) &&
+          ('phone' in incoming()) &&
+          isValidPhoneId(incoming().phone) &&
+          ('gender' in incoming()) &&
+          registrationId == (incoming().sessionDate + '_' + string(incoming().queueNumber)) &&
+          incoming().updatedAt == request.time
+        )
+      );
 
       allow update: if isStaff() &&
         isValidId(registrationId) &&
@@ -929,8 +946,8 @@ service cloud.firestore {
             incoming().mejaSuster.queueNumber == existing().mejaSuster.queueNumber &&
             incoming().mejaSuster.waitingCount == existing().mejaSuster.waitingCount + 1 &&
             incoming().totalPasienSesiIni >= existing().totalPasienSesiIni &&
-            getAfter(/databases/$(database)/documents/clinicSessions/$(sessionDate)).data.lastQueueNumber >= 1 &&
-            existsAfter(/databases/$(database)/documents/registrations/$(sessionDate + '_' + string(getAfter(/databases/$(database)/documents/clinicSessions/$(sessionDate)).data.lastQueueNumber)))
+            incoming().daftarRingkas.size() >= 1 &&
+            existsAfter(/databases/$(database)/documents/registrations/$(sessionDate + '_' + string(incoming().daftarRingkas[incoming().daftarRingkas.size() - 1].queueNumber)))
           )
         );
 

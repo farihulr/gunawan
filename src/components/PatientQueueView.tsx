@@ -29,7 +29,6 @@ import {
   generateTicketCode,
   getNextOpenDayInfo,
   isValidPhoneNumber,
-  maskComplaint,
   maskName,
   maskPhone,
   normalizePhoneNumber,
@@ -50,7 +49,11 @@ import {
   type PatientGender,
   type RegistrationStatus,
 } from '../types/queue';
-import { applyNewRegistrationToSummary } from '../utils/queueSummary';
+import {
+  applyNewRegistrationToSummary,
+  safeMaskedName,
+  safeMaskedPhone,
+} from '../utils/queueSummary';
 
 interface PatientQueueViewProps {
   sessionDate: string;
@@ -453,7 +456,6 @@ export function PatientQueueView({
         const nextNumber = currentLast + 1;
         const regId = `${sessionDate}_${nextNumber}`;
         const regRef = doc(db, 'registrations', regId);
-        const publicRef = doc(db, 'publicQueue', regId);
 
         if (sessionSnap.exists()) {
           tx.update(sessionRef, {
@@ -510,21 +512,8 @@ export function PatientQueueView({
           updatedAt: serverTimestamp(),
         });
 
-        const maskedPatientName = maskName(finalName);
-        const maskedPatientPhone = maskPhone(normalizedPhone);
-
-        tx.set(publicRef, {
-          sessionDate,
-          queueNumber: nextNumber,
-          maskedName: maskedPatientName,
-          maskedPhone: maskedPatientPhone,
-          maskedComplaint: maskComplaint(),
-          gender: finalGender,
-          village: finalVillage,
-          status: 'waiting',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        const maskedPatientName = safeMaskedName(finalName);
+        const maskedPatientPhone = safeMaskedPhone(normalizedPhone);
 
         tx.set(
           summaryRef,
@@ -550,8 +539,8 @@ export function PatientQueueView({
         id: `${sessionDate}_${assignedNumber}`,
         sessionDate,
         queueNumber: assignedNumber,
-        maskedPhone: maskPhone(normalizedPhone),
-        maskedName: maskName(finalName),
+        maskedPhone: safeMaskedPhone(normalizedPhone),
+        maskedName: safeMaskedName(finalName),
         gender: finalGender,
         village: finalVillage,
         ticketCode,
@@ -581,10 +570,22 @@ export function PatientQueueView({
       } else if (error instanceof Error && error.message.includes('Quota exceeded')) {
         setFormError('Kuota harian database tercapai. Silakan coba lagi besok.');
       } else {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        const errCode = (error as { code?: string } | null)?.code || '';
         try {
           handleFirestoreError(error, OperationType.WRITE, `registrations/${sessionDate}`);
         } catch {
-          setFormError('Gagal menyimpan pendaftaran. Periksa koneksi internet dan coba lagi.');
+          if (errCode === 'aborted' || errCode === 'failed-precondition') {
+            setFormError(
+              'Antrian baru saja berubah saat Anda mengirim. Silakan tekan Ambil Nomor Antrian sekali lagi.'
+            );
+          } else if (errCode === 'permission-denied' || errMsg.includes('insufficient permissions')) {
+            setFormError(
+              'Pendaftaran ditolak oleh aturan keamanan server. Periksa kembali isian formulir atau coba muat ulang halaman.'
+            );
+          } else {
+            setFormError('Gagal menyimpan pendaftaran. Periksa koneksi internet dan coba lagi.');
+          }
         }
       }
     } finally {
