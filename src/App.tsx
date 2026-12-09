@@ -7,14 +7,15 @@ import { LiveQueueBoard } from './components/LiveQueueBoard';
 import { PatientQueueView } from './components/PatientQueueView';
 import { AdminQueueView } from './components/AdminQueueView';
 import {
-  CLINIC_NAME,
+  DEFAULT_CLINIC_PROFILE,
   DEFAULT_OPEN_DAYS,
   getActiveSessionInfo,
+  normalizeClinicProfile,
   normalizeOpenDays,
 } from './constants/panceng';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { usePublicQueueBoard } from './hooks/usePublicQueueBoard';
-import type { ClinicSession, LocalTicket } from './types/queue';
+import type { ClinicProfile, ClinicSession, LocalTicket } from './types/queue';
 
 type ActiveTab = 'patient' | 'admin';
 
@@ -28,6 +29,7 @@ interface StandaloneQueueDisplayProps {
   formattedDate: string;
   todayDayOfWeek: number;
   openDays: number[];
+  clinicProfile: ClinicProfile;
   session: ClinicSession | null;
   sessionLoading: boolean;
   onNavigateHome: () => void;
@@ -38,6 +40,7 @@ function StandaloneQueueDisplay({
   formattedDate,
   todayDayOfWeek,
   openDays,
+  clinicProfile,
   session,
   sessionLoading,
   onNavigateHome,
@@ -52,6 +55,7 @@ function StandaloneQueueDisplay({
       isClinicOpen={isClinicOpen}
       sessionLoading={sessionLoading}
       board={board}
+      clinicProfile={clinicProfile}
       variant="display"
       onNavigateHome={onNavigateHome}
     />
@@ -73,6 +77,7 @@ function QueueAppShell() {
   const [session, setSession] = useState<ClinicSession | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
   const [openDays, setOpenDays] = useState<number[]>(DEFAULT_OPEN_DAYS);
+  const [clinicProfile, setClinicProfile] = useState<ClinicProfile>(DEFAULT_CLINIC_PROFILE);
 
   const storageKey = `panceng_clinic_tickets_${sessionDate}`;
   const [tickets, setTickets] = useState<LocalTicket[]>(() => {
@@ -154,9 +159,12 @@ function QueueAppShell() {
       (snap) => {
         if (!snap.exists()) {
           setOpenDays(DEFAULT_OPEN_DAYS);
+          setClinicProfile(DEFAULT_CLINIC_PROFILE);
           return;
         }
-        setOpenDays(normalizeOpenDays(snap.data().openDays));
+        const raw = snap.data();
+        setOpenDays(normalizeOpenDays(raw.openDays));
+        setClinicProfile(normalizeClinicProfile(raw));
       },
       (error) => {
         handleFirestoreError(error, OperationType.GET, 'clinicSettings/schedule');
@@ -165,6 +173,12 @@ function QueueAppShell() {
 
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = `Rekam Medis & Antrian · ${clinicProfile.clinicName}`;
+    }
+  }, [clinicProfile.clinicName]);
 
   const handleTicketCreated = (newTicket: LocalTicket) => {
     const next = [newTicket];
@@ -183,6 +197,7 @@ function QueueAppShell() {
         formattedDate={formattedDate}
         todayDayOfWeek={dayOfWeek}
         openDays={openDays}
+        clinicProfile={clinicProfile}
         session={session}
         sessionLoading={sessionLoading}
         onNavigateHome={() => navigateTo('/')}
@@ -202,7 +217,7 @@ function QueueAppShell() {
           <div className="flex items-center gap-2.5 min-w-0">
             <Stethoscope className="w-5 h-5 text-teal-700 shrink-0" />
             <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate whitespace-nowrap">
-              {CLINIC_NAME}
+              {clinicProfile.clinicName}
             </span>
           </div>
 
@@ -246,6 +261,7 @@ function QueueAppShell() {
             formattedDate={formattedDate}
             todayDayOfWeek={dayOfWeek}
             openDays={openDays}
+            clinicProfile={clinicProfile}
             session={session}
             sessionLoading={sessionLoading}
             tickets={tickets}
@@ -256,6 +272,7 @@ function QueueAppShell() {
           <AdminQueueView
             defaultSessionDate={sessionDate}
             openDays={openDays}
+            clinicProfile={clinicProfile}
             user={user}
             authReady={authReady}
           />

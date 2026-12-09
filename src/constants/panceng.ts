@@ -1,3 +1,5 @@
+import type { ClinicProfile } from '../types/queue';
+
 export const PANCENG_VILLAGES = [
   'Banyutengah',
   'Campurejo',
@@ -21,6 +23,23 @@ export const CLINIC_NAME = 'Dr. H. Gunawan, MMRS';
 export const CLINIC_HOURS_LABEL = '06.00 – 21.00 WIB';
 export const CLINIC_ADDRESS_SHORT = 'Prupuh, Kec. Panceng, Gresik';
 export const CLINIC_ADDRESS_FULL = 'Prupuh, Kec. Panceng, Kabupaten Gresik';
+
+export const DEFAULT_CLINIC_PROFILE: ClinicProfile = {
+  clinicName: CLINIC_NAME,
+  clinicAddress: CLINIC_ADDRESS_FULL,
+  clinicHours: CLINIC_HOURS_LABEL,
+};
+
+export function normalizeClinicProfile(data?: Record<string, unknown> | null): ClinicProfile {
+  const rawName = typeof data?.clinicName === 'string' ? data.clinicName.trim() : '';
+  const rawAddress = typeof data?.clinicAddress === 'string' ? data.clinicAddress.trim() : '';
+  const rawHours = typeof data?.clinicHours === 'string' ? data.clinicHours.trim() : '';
+  return {
+    clinicName: rawName.length >= 2 ? rawName.slice(0, 80) : CLINIC_NAME,
+    clinicAddress: rawAddress.length >= 3 ? rawAddress.slice(0, 160) : CLINIC_ADDRESS_FULL,
+    clinicHours: rawHours.length >= 3 ? rawHours.slice(0, 60) : CLINIC_HOURS_LABEL,
+  };
+}
 
 export const DEFAULT_OPEN_DAYS: number[] = [0, 1, 2, 3, 4, 5, 6];
 

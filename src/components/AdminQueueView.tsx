@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -23,6 +23,7 @@ import {
   Activity,
   AlertTriangle,
   Banknote,
+  Building2,
   Calendar,
   Check,
   ChevronDown,
@@ -35,6 +36,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  MapPin,
   Pill,
   Play,
   RotateCcw,
@@ -50,10 +52,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { calculateBmi, extractRmSequence, getNextRmNumber } from '../constants/emr';
+import { calculateBmi } from '../constants/emr';
 import {
-  CLINIC_HOURS_LABEL,
   CLINIC_NAME,
+  DEFAULT_CLINIC_PROFILE,
   DEFAULT_OPEN_DAYS,
   formatAdminIdentity,
   formatDateTimeWib,
@@ -91,7 +93,11 @@ import {
   MAX_BLOOD_SUGAR_LENGTH,
   MAX_BODY_TEMP_LENGTH,
   MAX_CHRONIC_CONDITIONS_LENGTH,
+  MAX_CLINIC_ADDRESS_LENGTH,
+  MAX_CLINIC_HOURS_LENGTH,
+  MAX_CLINIC_NAME_LENGTH,
   MAX_DOCTOR_DIAGNOSIS_LENGTH,
+  MAX_DOCTOR_NAME_LENGTH,
   MAX_EXAM_NOTE_LENGTH,
   MAX_FOLLOW_UP_NOTE_LENGTH,
   MAX_HEART_RATE_LENGTH,
@@ -103,9 +109,11 @@ import {
   MAX_PRESCRIPTION_LENGTH,
   MAX_RESPIRATORY_RATE_LENGTH,
   MAX_RM_NUMBER_LENGTH,
+  MAX_SIP_NUMBER_LENGTH,
   MAX_SPO2_LENGTH,
   MAX_WEIGHT_KG_LENGTH,
   type BloodType,
+  type ClinicProfile,
   type ClinicSession,
   type InsuranceType,
   type PatientEmrProfile,
@@ -113,8 +121,21 @@ import {
   type PatientRegistration,
   type PaymentStatus,
   type RegistrationStatus,
+  type SatusehatMode,
+  type SatusehatSyncStatus,
   type StaffRole,
 } from '../types/queue';
+import { addAuditLogToBatch } from '../utils/auditTrail';
+import {
+  fetchEmrProfilesByPhones,
+  fetchNextRmNumberFromServer,
+  fetchSingleEmrProfile,
+} from '../utils/emrCache';
+import {
+  buildQueueSummaryPayloadFromRegistrations,
+  safeMaskedName,
+  safeMaskedPhone,
+} from '../utils/queueSummary';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ClinicWorkflowModals,
@@ -122,6 +143,8 @@ import {
   type DoctorSavePayload,
   type NurseSavePayload,
 } from './ClinicWorkflowModals';
+import { LaporanView } from './LaporanView';
+import { MedicalLetterModal, type MedicalLetterType } from './MedicalLetterModal';
 import { RekamMedisView } from './RekamMedisView';
 import { StaffAccountSection } from './StaffAccountSection';
 import { WalkInQueueModal } from './WalkInQueueModal';
@@ -132,12 +155,13 @@ const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project
 interface AdminQueueViewProps {
   defaultSessionDate: string;
   openDays: number[];
+  clinicProfile?: ClinicProfile;
   user: User | null;
   authReady: boolean;
 }
 
 type StatusFilter = 'all' | RegistrationStatus;
-type AdminSectionTab = 'queue' | 'emr' | 'schedule' | 'account';
+type AdminSectionTab = 'queue' | 'emr' | 'reports' | 'schedule' | 'account';
 
 const STATUS_LABELS: Record<RegistrationStatus, string> = {
   waiting: 'Menunggu Suster',
@@ -199,6 +223,9 @@ function mapRegistrationDoc(docSnap: {
     icd10Code: d.icd10Code ? String(d.icd10Code) : '',
     icd10Name: d.icd10Name ? String(d.icd10Name) : '',
     doctorDiagnosis: d.doctorDiagnosis ? String(d.doctorDiagnosis) : '',
+    doctorName: d.doctorName ? String(d.doctorName) : '',
+    doctorUid: d.doctorUid ? String(d.doctorUid) : '',
+    doctorSip: d.doctorSip ? String(d.doctorSip) : '',
     medicalAction: d.medicalAction ? String(d.medicalAction) : '',
     prescription: d.prescription ? String(d.prescription) : '',
     followUpNote: d.followUpNote ? String(d.followUpNote) : '',
@@ -210,6 +237,16 @@ function mapRegistrationDoc(docSnap: {
     paymentStatus: d.paymentStatus as PaymentStatus | undefined,
     pharmacyNote: d.pharmacyNote ? String(d.pharmacyNote) : '',
     dispensedAt: d.dispensedAt?.toDate ? d.dispensedAt.toDate() : null,
+    satusehatStatus: d.satusehatStatus as SatusehatSyncStatus | undefined,
+    satusehatMode: d.satusehatMode as SatusehatMode | undefined,
+    satusehatEncounterId: d.satusehatEncounterId ? String(d.satusehatEncounterId) : '',
+    satusehatConditionId: d.satusehatConditionId ? String(d.satusehatConditionId) : '',
+    satusehatIhsNumber: d.satusehatIhsNumber ? String(d.satusehatIhsNumber) : '',
+    satusehatSyncedAt: d.satusehatSyncedAt?.toDate ? d.satusehatSyncedAt.toDate() : null,
+    isLocked: Boolean(d.isLocked),
+    lockedAt: d.lockedAt?.toDate ? d.lockedAt.toDate() : null,
+    lockedByUid: d.lockedByUid ? String(d.lockedByUid) : '',
+    lockedByName: d.lockedByName ? String(d.lockedByName) : '',
     createdAt: d.createdAt?.toDate ? d.createdAt.toDate() : null,
     updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : null,
   };
@@ -225,12 +262,14 @@ function defaultDestinationForStatus(status: RegistrationStatus): VoiceDestinati
 export function AdminQueueView({
   defaultSessionDate,
   openDays,
+  clinicProfile = DEFAULT_CLINIC_PROFILE,
   user,
   authReady,
 }: AdminQueueViewProps) {
   const [selectedDate, setSelectedDate] = useState(defaultSessionDate);
   const [staffRole, setStaffRole] = useState<StaffRole | null>(null);
   const [staffDisplayName, setStaffDisplayName] = useState<string>('');
+  const [staffSipNumber, setStaffSipNumber] = useState<string>('');
   const [checkingStaff, setCheckingStaff] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authProviderHelpNeeded, setAuthProviderHelpNeeded] = useState(false);
@@ -246,6 +285,15 @@ export function AdminQueueView({
   const [draftOpenDays, setDraftOpenDays] = useState<number[]>(() => normalizeOpenDays(openDays));
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [scheduleFeedback, setScheduleFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const [draftClinicName, setDraftClinicName] = useState(clinicProfile.clinicName);
+  const [draftClinicAddress, setDraftClinicAddress] = useState(clinicProfile.clinicAddress);
+  const [draftClinicHours, setDraftClinicHours] = useState(clinicProfile.clinicHours);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
@@ -282,10 +330,17 @@ export function AdminQueueView({
   const [hasLoadedRegistrationsOnce, setHasLoadedRegistrationsOnce] = useState(false);
   const autoSyncedHistoryRef = useRef(false);
 
-  const [emrProfiles, setEmrProfiles] = useState<PatientEmrProfile[]>([]);
-  const [loadingEmrProfiles, setLoadingEmrProfiles] = useState(false);
+  const [emrByPhone, setEmrByPhone] = useState<Map<string, PatientEmrProfile>>(
+    () => new Map()
+  );
+  const fetchedEmrPhonesRef = useRef<Set<string>>(new Set());
+  const backfilledSummaryDatesRef = useRef<Set<string>>(new Set());
   const [walkInModalOpen, setWalkInModalOpen] = useState(false);
   const [walkInInitialPatient, setWalkInInitialPatient] = useState<PatientEmrProfile | null>(null);
+  const [letterModalTarget, setLetterModalTarget] = useState<{
+    visit: PatientRegistration;
+    type: MedicalLetterType;
+  } | null>(null);
 
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => {
     try {
@@ -304,6 +359,12 @@ export function AdminQueueView({
   useEffect(() => {
     setDraftOpenDays(normalizeOpenDays(openDays));
   }, [openDays]);
+
+  useEffect(() => {
+    setDraftClinicName(clinicProfile.clinicName);
+    setDraftClinicAddress(clinicProfile.clinicAddress);
+    setDraftClinicHours(clinicProfile.clinicHours);
+  }, [clinicProfile.clinicName, clinicProfile.clinicAddress, clinicProfile.clinicHours]);
 
   useEffect(() => {
     return () => {
@@ -344,62 +405,72 @@ export function AdminQueueView({
     });
   };
 
-  // Verify authenticated user role (Owner Gmail -> admin, or /admins/{uid} -> admin|suster|dokter|apoteker)
+  // Verify authenticated user role in real time (Owner Gmail -> admin, or /admins/{uid} -> admin|suster|dokter|apoteker)
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
       setStaffRole(null);
       setStaffDisplayName('');
+      setStaffSipNumber('');
       setCheckingStaff(false);
       return;
     }
 
-    let cancelled = false;
-    const verifyRole = async () => {
-      setCheckingStaff(true);
-      if (user.email && OWNER_ADMIN_EMAILS.has(user.email.toLowerCase()) && user.emailVerified) {
-        if (!cancelled) {
-          setStaffRole('admin');
-          setStaffDisplayName(user.displayName || 'Pemilik Klinik');
-          setCheckingStaff(false);
-        }
-        return;
-      }
+    const isOwner = Boolean(
+      user.email && OWNER_ADMIN_EMAILS.has(user.email.toLowerCase()) && user.emailVerified
+    );
+    setCheckingStaff(true);
 
-      try {
-        const staffSnap = await getDoc(doc(db, 'admins', user.uid));
-        if (!cancelled) {
-          if (staffSnap.exists()) {
-            const data = staffSnap.data();
-            const rawRole = String(data.role || 'admin');
-            const resolvedRole: StaffRole =
-              rawRole === 'suster' || rawRole === 'dokter' || rawRole === 'apoteker'
-                ? rawRole
-                : 'admin';
-            setStaffRole(resolvedRole);
-            setStaffDisplayName(
-              data.displayName ? String(data.displayName) : formatAdminIdentity(user.email)
-            );
-            setAdminTab('queue');
-          } else {
-            setStaffRole(null);
-            setStaffDisplayName('');
-          }
+    const unsubscribe = onSnapshot(
+      doc(db, 'admins', user.uid),
+      (staffSnap) => {
+        if (isOwner) {
+          const docData = staffSnap.exists() ? staffSnap.data() : null;
+          setStaffRole('admin');
+          setStaffDisplayName(
+            docData?.displayName
+              ? String(docData.displayName)
+              : user.displayName || 'Pemilik Klinik'
+          );
+          setStaffSipNumber(docData?.sipNumber ? String(docData.sipNumber) : '');
           setCheckingStaff(false);
+          return;
         }
-      } catch {
-        if (!cancelled) {
+
+        if (staffSnap.exists()) {
+          const data = staffSnap.data();
+          const rawRole = String(data.role || 'admin');
+          const resolvedRole: StaffRole =
+            rawRole === 'suster' || rawRole === 'dokter' || rawRole === 'apoteker'
+              ? rawRole
+              : 'admin';
+          setStaffRole(resolvedRole);
+          setStaffDisplayName(
+            data.displayName ? String(data.displayName) : formatAdminIdentity(user.email)
+          );
+          setStaffSipNumber(data.sipNumber ? String(data.sipNumber) : '');
+        } else {
           setStaffRole(null);
           setStaffDisplayName('');
-          setCheckingStaff(false);
+          setStaffSipNumber('');
         }
+        setCheckingStaff(false);
+      },
+      () => {
+        if (isOwner) {
+          setStaffRole('admin');
+          setStaffDisplayName(user.displayName || 'Pemilik Klinik');
+          setStaffSipNumber('');
+        } else {
+          setStaffRole(null);
+          setStaffDisplayName('');
+          setStaffSipNumber('');
+        }
+        setCheckingStaff(false);
       }
-    };
+    );
 
-    void verifyRole();
-    return () => {
-      cancelled = true;
-    };
+    return unsubscribe;
   }, [authReady, user]);
 
   // Listen to clinicSession for selectedDate when staff verified
@@ -471,63 +542,105 @@ export function AdminQueueView({
     return unsubscribe;
   }, [authReady, user, isStaffVerified, selectedDate]);
 
-  // Listen to patientEmrProfiles (Master EMR Index) when staff verified
+  const upsertCachedEmrProfile = useCallback((profile: PatientEmrProfile) => {
+    if (!profile.phone) return;
+    fetchedEmrPhonesRef.current.add(profile.phone);
+    setEmrByPhone((prev) => {
+      const next = new Map(prev);
+      next.set(profile.phone, profile);
+      return next;
+    });
+  }, []);
+
+  const ensureEmrLoadedForPhones = useCallback(
+    async (phones: string[]) => {
+      if (!authReady || !user || !isStaffVerified) return;
+      const missingPhones = Array.from(
+        new Set(
+          phones.filter((p) => p && !fetchedEmrPhonesRef.current.has(p))
+        )
+      );
+      if (missingPhones.length === 0) return;
+
+      for (const p of missingPhones) {
+        fetchedEmrPhonesRef.current.add(p);
+      }
+
+      try {
+        const loaded = await fetchEmrProfilesByPhones(missingPhones);
+        if (loaded.length > 0) {
+          setEmrByPhone((prev) => {
+            const next = new Map(prev);
+            for (const profile of loaded) {
+              next.set(profile.phone, profile);
+            }
+            return next;
+          });
+        }
+      } catch {
+        for (const p of missingPhones) {
+          fetchedEmrPhonesRef.current.delete(p);
+        }
+      }
+    },
+    [authReady, user, isStaffVerified]
+  );
+
+  // Clear cached EMR when staff logs out
   useEffect(() => {
     if (!authReady || !user || !isStaffVerified) {
-      setEmrProfiles([]);
-      setLoadingEmrProfiles(false);
-      return;
+      setEmrByPhone(new Map());
+      fetchedEmrPhonesRef.current.clear();
+      backfilledSummaryDatesRef.current.clear();
     }
-
-    setLoadingEmrProfiles(true);
-    const q = query(collection(db, 'patientEmrProfiles'), limit(500));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list: PatientEmrProfile[] = snapshot.docs.map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            phone: String(d.phone || docSnap.id),
-            rmNumber: String(d.rmNumber || ''),
-            patientName: String(d.patientName || ''),
-            gender: (d.gender as PatientGender) || 'Laki-laki',
-            village: d.village as PancengVillage,
-            nik: d.nik ? String(d.nik) : '',
-            birthDate: d.birthDate ? String(d.birthDate) : '',
-            bloodType: (d.bloodType as BloodType) || '-',
-            addressDetail: d.addressDetail ? String(d.addressDetail) : '',
-            allergies: d.allergies ? String(d.allergies) : '',
-            chronicConditions: d.chronicConditions ? String(d.chronicConditions) : '',
-            insuranceType: (d.insuranceType as InsuranceType) || 'Umum',
-            bpjsNumber: d.bpjsNumber ? String(d.bpjsNumber) : '',
-            createdAt: d.createdAt?.toDate ? d.createdAt.toDate() : null,
-            updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : null,
-          };
-        });
-        list.sort(
-          (a, b) =>
-            extractRmSequence(a.rmNumber) - extractRmSequence(b.rmNumber) ||
-            a.patientName.localeCompare(b.patientName)
-        );
-        setEmrProfiles(list);
-        setLoadingEmrProfiles(false);
-      },
-      (error) => {
-        setLoadingEmrProfiles(false);
-        handleFirestoreError(error, OperationType.LIST, 'patientEmrProfiles');
-      }
-    );
-
-    return unsubscribe;
   }, [authReady, user, isStaffVerified]);
 
-  const emrByPhone = useMemo(() => {
-    const map = new Map<string, PatientEmrProfile>();
-    for (const p of emrProfiles) {
-      map.set(p.phone, p);
+  // Fetch EMR profiles only for patients in the currently loaded queue session
+  useEffect(() => {
+    if (!authReady || !user || !isStaffVerified || registrations.length === 0) {
+      return;
     }
-    return map;
-  }, [emrProfiles]);
+    void ensureEmrLoadedForPhones(registrations.map((r) => r.phone));
+  }, [authReady, user, isStaffVerified, registrations, ensureEmrLoadedForPhones]);
+
+  // One-time backfill of queue_summary/{selectedDate} if registrations exist without a summary doc
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !isStaffVerified ||
+      !hasLoadedRegistrationsOnce ||
+      registrations.length === 0 ||
+      backfilledSummaryDatesRef.current.has(selectedDate)
+    ) {
+      return;
+    }
+    backfilledSummaryDatesRef.current.add(selectedDate);
+
+    const ensureSummaryDoc = async () => {
+      try {
+        const summaryRef = doc(db, 'queue_summary', selectedDate);
+        const snap = await getDoc(summaryRef);
+        const existingData = snap.exists() ? snap.data() : null;
+        const needsSync =
+          !existingData ||
+          Number(existingData.totalPasienSesiIni || 0) !== registrations.length ||
+          (registrations.length > 0 &&
+            (!Array.isArray(existingData.daftarRingkas) ||
+              existingData.daftarRingkas.length === 0));
+        if (needsSync) {
+          await setDoc(
+            summaryRef,
+            buildQueueSummaryPayloadFromRegistrations(selectedDate, registrations)
+          );
+        }
+      } catch (err) {
+        console.error('Gagal menyinkronkan ringkasan antrian:', err);
+      }
+    };
+
+    void ensureSummaryDoc();
+  }, [authReady, user, isStaffVerified, hasLoadedRegistrationsOnce, selectedDate, registrations]);
 
   const activeModalPatient = editingPatientId
     ? registrations.find((r) => r.id === editingPatientId) ?? null
@@ -721,6 +834,9 @@ export function AdminQueueView({
     try {
       await setDoc(doc(db, 'clinicSettings', 'schedule'), {
         openDays: cleanedDays,
+        clinicName: clinicProfile.clinicName.slice(0, MAX_CLINIC_NAME_LENGTH),
+        clinicAddress: clinicProfile.clinicAddress.slice(0, MAX_CLINIC_ADDRESS_LENGTH),
+        clinicHours: clinicProfile.clinicHours.slice(0, MAX_CLINIC_HOURS_LENGTH),
         updatedAt: serverTimestamp(),
       });
       setScheduleFeedback({
@@ -731,6 +847,54 @@ export function AdminQueueView({
       handleFirestoreError(error, OperationType.WRITE, 'clinicSettings/schedule');
     } finally {
       setScheduleBusy(false);
+    }
+  };
+
+  const handleSaveClinicProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    setProfileFeedback(null);
+    const cleanedName = draftClinicName.trim().slice(0, MAX_CLINIC_NAME_LENGTH);
+    const cleanedAddress = draftClinicAddress.trim().slice(0, MAX_CLINIC_ADDRESS_LENGTH);
+    const cleanedHours = draftClinicHours.trim().slice(0, MAX_CLINIC_HOURS_LENGTH);
+
+    if (cleanedName.length < 2) {
+      setProfileFeedback({ type: 'error', text: 'Nama klinik / praktik minimal 2 karakter.' });
+      return;
+    }
+    if (cleanedAddress.length < 3) {
+      setProfileFeedback({ type: 'error', text: 'Alamat klinik minimal 3 karakter.' });
+      return;
+    }
+    if (cleanedHours.length < 3) {
+      setProfileFeedback({ type: 'error', text: 'Jam operasional minimal 3 karakter.' });
+      return;
+    }
+
+    setProfileBusy(true);
+    try {
+      await setDoc(doc(db, 'clinicSettings', 'schedule'), {
+        openDays: normalizeOpenDays(openDays),
+        clinicName: cleanedName,
+        clinicAddress: cleanedAddress,
+        clinicHours: cleanedHours,
+        updatedAt: serverTimestamp(),
+      });
+      setProfileFeedback({
+        type: 'success',
+        text: `Identitas klinik "${cleanedName}" berhasil diperbarui dan langsung tampil di seluruh halaman & cetakan.`,
+      });
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, 'clinicSettings/schedule');
+      } catch {
+        // Logged
+      }
+      setProfileFeedback({
+        type: 'error',
+        text: 'Gagal menyimpan identitas klinik. Pastikan Anda login sebagai Admin.',
+      });
+    } finally {
+      setProfileBusy(false);
     }
   };
 
@@ -753,8 +917,8 @@ export function AdminQueueView({
   const buildPublicQueuePayload = (row: PatientRegistration, status: RegistrationStatus) => ({
     sessionDate: row.sessionDate,
     queueNumber: row.queueNumber,
-    maskedName: maskName(row.patientName),
-    maskedPhone: maskPhone(row.phone || '000000000'),
+    maskedName: safeMaskedName(row.patientName),
+    maskedPhone: safeMaskedPhone(row.phone),
     maskedComplaint: maskComplaint(),
     gender: row.gender || 'Laki-laki',
     village: row.village,
@@ -779,6 +943,10 @@ export function AdminQueueView({
         updatedAt: serverTimestamp(),
       });
     }
+    batch.set(
+      doc(db, 'queue_summary', selectedDate),
+      buildQueueSummaryPayloadFromRegistrations(selectedDate, updatedRows)
+    );
   };
 
   const speakForStatus = (row: PatientRegistration, destination?: VoiceDestination) => {
@@ -811,6 +979,13 @@ export function AdminQueueView({
       customMessage?: string;
     }
   ) => {
+    if (target.isLocked) {
+      setActionMessage(
+        `Rekam medis No. ${formatQueueNumber(target.queueNumber)} (${target.patientName}) sudah dikunci permanen dan statusnya tidak dapat diubah.`
+      );
+      return;
+    }
+
     if (options?.voiceDestination && voiceEnabled) {
       unlockClinicAudio(true);
     }
@@ -823,7 +998,9 @@ export function AdminQueueView({
       // Only Doktor/Admin can auto-move an existing 'serving' patient to 'ready_pharmacy' when calling another into doctor room
       const previousServing =
         nextStatus === 'serving' && (staffRole === 'admin' || staffRole === 'dokter')
-          ? registrations.find((r) => r.status === 'serving' && r.id !== target.id)
+          ? registrations.find(
+              (r) => r.status === 'serving' && r.id !== target.id && !r.isLocked
+            )
           : undefined;
 
       const updatedRows = registrations.map((r) => {
@@ -835,14 +1012,16 @@ export function AdminQueueView({
       });
 
       if (previousServing) {
-        batch.update(doc(db, 'registrations', previousServing.id), {
+        const prevBatch = writeBatch(db);
+        prevBatch.update(doc(db, 'registrations', previousServing.id), {
           status: 'ready_pharmacy',
           updatedAt: serverTimestamp(),
         });
-        batch.set(
+        prevBatch.set(
           doc(db, 'publicQueue', previousServing.id),
           buildPublicQueuePayload(previousServing, 'ready_pharmacy')
         );
+        await prevBatch.commit();
       }
 
       batch.update(doc(db, 'registrations', target.id), {
@@ -853,6 +1032,21 @@ export function AdminQueueView({
         doc(db, 'publicQueue', target.id),
         buildPublicQueuePayload(target, nextStatus)
       );
+
+      if (user?.uid && target.phone) {
+        addAuditLogToBatch(batch, {
+          registrationId: target.id,
+          patientPhone: target.phone,
+          patientName: target.patientName,
+          rmNumber: target.rmNumber,
+          action: 'status_change',
+          actorUid: user.uid,
+          actorName: staffDisplayName || formatAdminIdentity(user.email) || clinicProfile.clinicName || CLINIC_NAME,
+          actorRole: staffRole ?? 'admin',
+          summary: `Status antrian diubah dari "${STATUS_LABELS[target.status]}" menjadi "${STATUS_LABELS[nextStatus]}"`,
+          changedFields: ['status'],
+        });
+      }
 
       upsertSessionBatch(batch, updatedRows);
       await batch.commit();
@@ -897,24 +1091,44 @@ export function AdminQueueView({
   };
 
   // Helper to ensure RM number & sync allergies/chronic alerts to patientEmrProfiles
-  const syncEmrDuringClinicalSave = (
+  const syncEmrDuringClinicalSave = async (
     batch: ReturnType<typeof writeBatch>,
     target: PatientRegistration,
     allergiesValue?: string,
     chronicValue?: string
-  ): string => {
+  ): Promise<{ resolvedRm: string; updatedProfile: PatientEmrProfile | null }> => {
     if (!target.phone || staffRole === 'apoteker') {
-      return target.rmNumber || '';
+      return { resolvedRm: target.rmNumber || '', updatedProfile: null };
     }
-    const existingEmr = emrByPhone.get(target.phone);
+
+    let existingEmr = emrByPhone.get(target.phone) ?? null;
+    if (!existingEmr) {
+      try {
+        existingEmr = await fetchSingleEmrProfile(target.phone);
+      } catch {
+        existingEmr = null;
+      }
+    }
+
+    const knownRms = Array.from(emrByPhone.values())
+      .map((p) => p.rmNumber)
+      .filter(Boolean);
     const resolvedRm = (
       target.rmNumber ||
       existingEmr?.rmNumber ||
-      getNextRmNumber(emrProfiles.map((p) => p.rmNumber))
+      (await fetchNextRmNumberFromServer(knownRms))
     ).slice(0, MAX_RM_NUMBER_LENGTH);
 
     const hasAlertChanges = allergiesValue !== undefined || chronicValue !== undefined;
     const emrRef = doc(db, 'patientEmrProfiles', target.phone);
+    const nextAllergies =
+      allergiesValue !== undefined
+        ? allergiesValue.trim().slice(0, MAX_ALLERGIES_LENGTH)
+        : existingEmr?.allergies || '';
+    const nextChronic =
+      chronicValue !== undefined
+        ? chronicValue.trim().slice(0, MAX_CHRONIC_CONDITIONS_LENGTH)
+        : existingEmr?.chronicConditions || '';
 
     if (!existingEmr) {
       batch.set(emrRef, {
@@ -925,24 +1139,47 @@ export function AdminQueueView({
         village: target.village,
         bloodType: '-',
         insuranceType: 'Umum',
-        allergies: (allergiesValue ?? '').trim().slice(0, MAX_ALLERGIES_LENGTH),
-        chronicConditions: (chronicValue ?? '').trim().slice(0, MAX_CHRONIC_CONDITIONS_LENGTH),
+        allergies: nextAllergies,
+        chronicConditions: nextChronic,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else if (hasAlertChanges) {
+      return {
+        resolvedRm,
+        updatedProfile: {
+          phone: target.phone,
+          rmNumber: resolvedRm,
+          patientName: target.patientName,
+          gender: target.gender || 'Laki-laki',
+          village: target.village,
+          bloodType: '-',
+          insuranceType: 'Umum',
+          allergies: nextAllergies,
+          chronicConditions: nextChronic,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      };
+    }
+
+    if (hasAlertChanges) {
       batch.update(emrRef, {
-        ...(allergiesValue !== undefined
-          ? { allergies: allergiesValue.trim().slice(0, MAX_ALLERGIES_LENGTH) }
-          : {}),
-        ...(chronicValue !== undefined
-          ? { chronicConditions: chronicValue.trim().slice(0, MAX_CHRONIC_CONDITIONS_LENGTH) }
-          : {}),
+        ...(allergiesValue !== undefined ? { allergies: nextAllergies } : {}),
+        ...(chronicValue !== undefined ? { chronicConditions: nextChronic } : {}),
         updatedAt: serverTimestamp(),
       });
     }
 
-    return resolvedRm;
+    return {
+      resolvedRm,
+      updatedProfile: {
+        ...existingEmr,
+        rmNumber: resolvedRm || existingEmr.rmNumber,
+        allergies: nextAllergies,
+        chronicConditions: nextChronic,
+        updatedAt: new Date(),
+      },
+    };
   };
 
   // Stage 1: Nurse Save (strictly nurse-allowed keys in firestore.rules)
@@ -951,6 +1188,14 @@ export function AdminQueueView({
     values: NurseSavePayload,
     advanceToReadyDoctor: boolean
   ) => {
+    if (target.isLocked) {
+      setModalFeedback({
+        type: 'error',
+        text: 'Rekam medis kunjungan ini sudah dikunci permanen dan tidak dapat diubah.',
+      });
+      return;
+    }
+
     const anamnesis = values.anamnesis.trim().slice(0, MAX_ANAMNESIS_LENGTH);
     const bp = values.bloodPressure.trim().slice(0, MAX_BLOOD_PRESSURE_LENGTH);
     const temp = values.bodyTemperature.trim().slice(0, MAX_BODY_TEMP_LENGTH);
@@ -968,7 +1213,7 @@ export function AdminQueueView({
     try {
       const batch = writeBatch(db);
       const nextStatus: RegistrationStatus = advanceToReadyDoctor ? 'ready_doctor' : target.status;
-      const resolvedRm = syncEmrDuringClinicalSave(
+      const { resolvedRm, updatedProfile } = await syncEmrDuringClinicalSave(
         batch,
         target,
         values.allergies,
@@ -1003,7 +1248,40 @@ export function AdminQueueView({
         upsertSessionBatch(batch, updatedRows);
       }
 
+      if (user?.uid && target.phone) {
+        const vitalsSummary = [
+          bp ? `TD ${bp}` : '',
+          temp ? `Suhu ${temp}°C` : '',
+          sugar ? `GDS ${sugar}` : '',
+          hr ? `Nadi ${hr}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        addAuditLogToBatch(batch, {
+          registrationId: target.id,
+          patientPhone: target.phone,
+          patientName: target.patientName,
+          rmNumber: resolvedRm || target.rmNumber,
+          action: 'nurse_vitals',
+          actorUid: user.uid,
+          actorName: staffDisplayName || formatAdminIdentity(user.email) || clinicProfile.clinicName || CLINIC_NAME,
+          actorRole: staffRole ?? 'suster',
+          summary: `Input TTV & asesmen suster${vitalsSummary ? ` (${vitalsSummary})` : ''}${advanceToReadyDoctor ? ' · Lanjut ke Dokter' : ''}`,
+          changedFields: [
+            'anamnesis',
+            'bloodPressure',
+            'bodyTemperature',
+            'bloodSugar',
+            'examinationNote',
+            ...(advanceToReadyDoctor ? ['status'] : []),
+          ],
+        });
+      }
+
       await batch.commit();
+      if (updatedProfile) {
+        upsertCachedEmrProfile(updatedProfile);
+      }
       if (target.phone) {
         void fetchPatientHistory(target.phone);
       }
@@ -1032,6 +1310,14 @@ export function AdminQueueView({
     values: DoctorSavePayload,
     advanceToPharmacy: boolean
   ) => {
+    if (target.isLocked) {
+      setModalFeedback({
+        type: 'error',
+        text: 'Rekam medis kunjungan ini sudah dikunci permanen dan tidak dapat diubah.',
+      });
+      return;
+    }
+
     const icd10Code = values.icd10Code.trim().toUpperCase().slice(0, MAX_ICD10_CODE_LENGTH);
     const icd10Name = values.icd10Name.trim().slice(0, MAX_ICD10_NAME_LENGTH);
     const diagnosis = values.doctorDiagnosis.trim().slice(0, MAX_DOCTOR_DIAGNOSIS_LENGTH);
@@ -1044,26 +1330,52 @@ export function AdminQueueView({
     setActionMessage(null);
     try {
       const batch = writeBatch(db);
-      const nextStatus: RegistrationStatus = advanceToPharmacy ? 'ready_pharmacy' : target.status;
-      const resolvedRm = syncEmrDuringClinicalSave(
+      const shouldLock = Boolean(values.lockRecord);
+      const nextStatus: RegistrationStatus = advanceToPharmacy
+        ? 'ready_pharmacy'
+        : shouldLock && (target.status === 'ready_doctor' || target.status === 'serving')
+          ? 'served'
+          : target.status;
+
+      const { resolvedRm, updatedProfile } = await syncEmrDuringClinicalSave(
         batch,
         target,
         values.allergies,
         values.chronicConditions
       );
 
+      const resolvedDoctorName = (
+        staffDisplayName ||
+        formatAdminIdentity(user?.email) ||
+        clinicProfile.clinicName ||
+        CLINIC_NAME
+      )
+        .trim()
+        .slice(0, MAX_DOCTOR_NAME_LENGTH);
+      const resolvedDoctorSip = staffSipNumber.trim().slice(0, MAX_SIP_NUMBER_LENGTH);
+
       const updateFields: Record<string, unknown> = {
-        ...(advanceToPharmacy ? { status: 'ready_pharmacy' } : {}),
+        ...(nextStatus !== target.status ? { status: nextStatus } : {}),
         ...(resolvedRm ? { rmNumber: resolvedRm } : {}),
         icd10Code,
         icd10Name,
         doctorDiagnosis: diagnosis,
+        doctorName: resolvedDoctorName,
+        doctorUid: user?.uid || '',
+        doctorSip: resolvedDoctorSip,
         medicalAction,
         prescription: rx,
         followUpNote,
         doctorExaminedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+
+      if (shouldLock) {
+        updateFields.isLocked = true;
+        updateFields.lockedAt = serverTimestamp();
+        updateFields.lockedByUid = user?.uid || '';
+        updateFields.lockedByName = resolvedDoctorName;
+      }
 
       if (values.includeVitals) {
         updateFields.anamnesis = (values.anamnesis || '').trim().slice(0, MAX_ANAMNESIS_LENGTH);
@@ -1081,7 +1393,7 @@ export function AdminQueueView({
 
       batch.update(doc(db, 'registrations', target.id), updateFields);
 
-      if (advanceToPharmacy) {
+      if (nextStatus !== target.status) {
         const updatedRows = registrations.map((r) =>
           r.id === target.id ? { ...r, status: nextStatus } : r
         );
@@ -1092,12 +1404,46 @@ export function AdminQueueView({
         upsertSessionBatch(batch, updatedRows);
       }
 
+      if (user?.uid && target.phone) {
+        const diagText = icd10Code
+          ? `[${icd10Code}] ${diagnosis || icd10Name}`
+          : diagnosis || icd10Name || 'SOAP Dokter';
+        addAuditLogToBatch(batch, {
+          registrationId: target.id,
+          patientPhone: target.phone,
+          patientName: target.patientName,
+          rmNumber: resolvedRm || target.rmNumber,
+          action: shouldLock ? 'lock_record' : 'doctor_soap',
+          actorUid: user.uid,
+          actorName: resolvedDoctorName,
+          actorRole: staffRole ?? 'dokter',
+          summary: `${shouldLock ? 'Simpan SOAP & Kunci Permanen RM' : 'Simpan SOAP Dokter'}: ${diagText}${resolvedDoctorSip ? ` (SIP ${resolvedDoctorSip})` : ''}`,
+          changedFields: [
+            'icd10Code',
+            'doctorDiagnosis',
+            'prescription',
+            'doctorName',
+            ...(resolvedDoctorSip ? ['doctorSip'] : []),
+            ...(shouldLock ? ['isLocked', 'lockedAt'] : []),
+            ...(nextStatus !== target.status ? ['status'] : []),
+          ],
+        });
+      }
+
       await batch.commit();
+      if (updatedProfile) {
+        upsertCachedEmrProfile(updatedProfile);
+      }
       if (target.phone) {
         void fetchPatientHistory(target.phone);
       }
 
-      if (advanceToPharmacy) {
+      if (shouldLock) {
+        closeWorkflowModal();
+        setActionMessage(
+          `Catatan SOAP No. ${formatQueueNumber(target.queueNumber)} (${target.patientName}) disimpan dan Rekam Medis dikunci permanen.`
+        );
+      } else if (advanceToPharmacy) {
         closeWorkflowModal();
         setActionMessage(
           `Pemeriksaan & resep Dokter untuk No. ${formatQueueNumber(target.queueNumber)} (${target.patientName}) dikirim ke Apotek.`
@@ -1124,6 +1470,14 @@ export function AdminQueueView({
     },
     markPaidAndServed: boolean
   ) => {
+    if (target.isLocked) {
+      setModalFeedback({
+        type: 'error',
+        text: 'Rekam medis kunjungan ini sudah dikunci permanen dan tidak dapat diubah.',
+      });
+      return;
+    }
+
     const safeAmount = Math.min(100000000, Math.max(0, Math.round(values.totalPayment)));
     const note = values.pharmacyNote.trim().slice(0, MAX_PHARMACY_NOTE_LENGTH);
 
@@ -1133,6 +1487,14 @@ export function AdminQueueView({
     try {
       const batch = writeBatch(db);
       const nextStatus: RegistrationStatus = markPaidAndServed ? 'served' : target.status;
+      const resolvedStaffName = (
+        staffDisplayName ||
+        formatAdminIdentity(user?.email) ||
+        clinicProfile.clinicName ||
+        CLINIC_NAME
+      )
+        .trim()
+        .slice(0, MAX_DOCTOR_NAME_LENGTH);
 
       batch.update(doc(db, 'registrations', target.id), {
         ...(markPaidAndServed ? { status: 'served' } : {}),
@@ -1140,6 +1502,14 @@ export function AdminQueueView({
         paymentStatus: markPaidAndServed ? 'paid' : target.paymentStatus === 'paid' ? 'paid' : 'unpaid',
         pharmacyNote: note,
         dispensedAt: serverTimestamp(),
+        ...(markPaidAndServed
+          ? {
+              isLocked: true,
+              lockedAt: serverTimestamp(),
+              lockedByUid: user?.uid || '',
+              lockedByName: resolvedStaffName,
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       });
 
@@ -1154,6 +1524,26 @@ export function AdminQueueView({
         upsertSessionBatch(batch, updatedRows);
       }
 
+      if (user?.uid && target.phone) {
+        addAuditLogToBatch(batch, {
+          registrationId: target.id,
+          patientPhone: target.phone,
+          patientName: target.patientName,
+          rmNumber: target.rmNumber,
+          action: 'pharmacy_dispense',
+          actorUid: user.uid,
+          actorName: resolvedStaffName,
+          actorRole: staffRole ?? 'apoteker',
+          summary: `${markPaidAndServed ? 'Penyerahan obat, Lunas & Kunci RM otomatis' : 'Simpan data apotek'} · Total ${formatRupiah(safeAmount)}`,
+          changedFields: [
+            'totalPayment',
+            'paymentStatus',
+            'pharmacyNote',
+            ...(markPaidAndServed ? ['status', 'isLocked'] : []),
+          ],
+        });
+      }
+
       await batch.commit();
       if (target.phone) {
         void fetchPatientHistory(target.phone);
@@ -1162,7 +1552,7 @@ export function AdminQueueView({
       if (markPaidAndServed) {
         closeWorkflowModal();
         setActionMessage(
-          `Pembayaran ${formatRupiah(safeAmount)} untuk No. ${formatQueueNumber(target.queueNumber)} (${target.patientName}) lunas & pasien selesai.`
+          `Pembayaran ${formatRupiah(safeAmount)} untuk No. ${formatQueueNumber(target.queueNumber)} (${target.patientName}) lunas, pasien selesai & RM terkunci permanen.`
         );
       } else {
         setModalFeedback({
@@ -1211,30 +1601,32 @@ export function AdminQueueView({
   const resetAndSeedTenSamplePatients = async () => {
     if (staffRole !== 'admin') return;
     const todayStr = defaultSessionDate;
+    backfilledSummaryDatesRef.current.add(todayStr);
 
-    const [allRegsSnap, allPublicSnap, allProfilesSnap, allEmrSnap, allSessionsSnap] =
-      await Promise.all([
-        getDocs(query(collection(db, 'registrations'), limit(500))),
-        getDocs(query(collection(db, 'publicQueue'), limit(500))),
-        getDocs(query(collection(db, 'patientProfiles'), limit(500))),
-        getDocs(query(collection(db, 'patientEmrProfiles'), limit(500))),
-        getDocs(query(collection(db, 'clinicSessions'), limit(500))),
-      ]);
+    const collectionNames = [
+      'registrations',
+      'publicQueue',
+      'queue_summary',
+      'patientProfiles',
+      'patientEmrProfiles',
+      'clinicSessions',
+    ] as const;
 
-    const refsToDelete = [
-      ...allRegsSnap.docs.map((d) => d.ref),
-      ...allPublicSnap.docs.map((d) => d.ref),
-      ...allProfilesSnap.docs.map((d) => d.ref),
-      ...allEmrSnap.docs.map((d) => d.ref),
-      ...allSessionsSnap.docs.map((d) => d.ref),
-    ];
-
-    for (let i = 0; i < refsToDelete.length; i += 400) {
-      const delBatch = writeBatch(db);
-      for (const ref of refsToDelete.slice(i, i + 400)) {
-        delBatch.delete(ref);
+    for (const colName of collectionNames) {
+      while (true) {
+        const snap = await getDocs(query(collection(db, colName), limit(40)));
+        if (snap.empty) break;
+        const delBatch = writeBatch(db);
+        for (const docSnap of snap.docs) {
+          delBatch.delete(docSnap.ref);
+        }
+        try {
+          await delBatch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, colName);
+        }
+        if (snap.docs.length < 40) break;
       }
-      await delBatch.commit();
     }
 
     interface VisitSeed {
@@ -2036,8 +2428,11 @@ export function AdminQueueView({
       },
     ];
 
-    const registrationsBatch = writeBatch(db);
-    const metaBatch = writeBatch(db);
+    const registrationWrites: Array<{ id: string; payload: Record<string, unknown> }> = [];
+    const publicQueueWrites: Array<{ id: string; payload: Record<string, unknown> }> = [];
+    const patientProfileWrites: Array<{ id: string; payload: Record<string, unknown> }> = [];
+    const patientEmrWrites: Array<{ id: string; payload: Record<string, unknown> }> = [];
+
     const buildWibDate = (dateStr: string, startHour: number, totalMinutesOffset: number) => {
       const hour = startHour + Math.floor(totalMinutesOffset / 60);
       const minute = totalMinutesOffset % 60;
@@ -2046,7 +2441,7 @@ export function AdminQueueView({
       );
     };
 
-    const writeHistoricalVisit = (
+    const enqueueHistoricalVisit = (
       dateStr: string,
       qNum: number,
       p: PatientSeed,
@@ -2058,49 +2453,55 @@ export function AdminQueueView({
       const docTime = buildWibDate(dateStr, 8, idx * 11 + 15);
       const pharmTime = buildWibDate(dateStr, 8, idx * 11 + 21);
 
-      registrationsBatch.set(doc(db, 'registrations', `${dateStr}_${qNum}`), {
-        sessionDate: dateStr,
-        queueNumber: qNum,
-        rmNumber: p.rmNumber || `RM-${String(qNum).padStart(4, '0')}`,
-        phone: p.phone,
-        patientName: p.patientName,
-        gender: p.gender,
-        village: p.village,
-        complaint: v.complaint,
-        anamnesis: v.anamnesis || '',
-        status: 'served',
-        bloodPressure: v.bp || '',
-        bodyTemperature: v.temp || '',
-        bloodSugar: v.sugar || '',
-        heartRate: v.hr || '',
-        respiratoryRate: v.rr || '',
-        spo2: v.spo2 || '',
-        weightKg: v.weightKg || '',
-        heightCm: v.heightCm || '',
-        examinationNote: v.note || '',
-        examinedAt: Timestamp.fromDate(examTime),
-        icd10Code: v.icd10Code || '',
-        icd10Name: v.icd10Name || '',
-        doctorDiagnosis: v.diagnosis || '',
-        medicalAction: v.medicalAction || '',
-        prescription: v.prescription || '',
-        followUpNote: v.followUpNote || '',
-        doctorExaminedAt: Timestamp.fromDate(docTime),
-        totalPayment: v.payment ?? 0,
-        paymentStatus: 'paid',
-        pharmacyNote: v.pharmacyNote || '',
-        dispensedAt: Timestamp.fromDate(pharmTime),
-        createdAt: Timestamp.fromDate(regTime),
-        updatedAt: serverTimestamp(),
+      registrationWrites.push({
+        id: `${dateStr}_${qNum}`,
+        payload: {
+          sessionDate: dateStr,
+          queueNumber: qNum,
+          rmNumber: p.rmNumber || `RM-${String(qNum).padStart(4, '0')}`,
+          phone: p.phone,
+          patientName: p.patientName,
+          gender: p.gender,
+          village: p.village,
+          complaint: v.complaint,
+          anamnesis: v.anamnesis || '',
+          status: 'served',
+          bloodPressure: v.bp || '',
+          bodyTemperature: v.temp || '',
+          bloodSugar: v.sugar || '',
+          heartRate: v.hr || '',
+          respiratoryRate: v.rr || '',
+          spo2: v.spo2 || '',
+          weightKg: v.weightKg || '',
+          heightCm: v.heightCm || '',
+          examinationNote: v.note || '',
+          examinedAt: Timestamp.fromDate(examTime),
+          icd10Code: v.icd10Code || '',
+          icd10Name: v.icd10Name || '',
+          doctorDiagnosis: v.diagnosis || '',
+          medicalAction: v.medicalAction || '',
+          prescription: v.prescription || '',
+          followUpNote: v.followUpNote || '',
+          doctorExaminedAt: Timestamp.fromDate(docTime),
+          totalPayment: v.payment ?? 0,
+          paymentStatus: 'paid',
+          pharmacyNote: v.pharmacyNote || '',
+          dispensedAt: Timestamp.fromDate(pharmTime),
+          createdAt: Timestamp.fromDate(regTime),
+          updatedAt: serverTimestamp(),
+        },
       });
     };
+
+    const seededTodayRegistrations: PatientRegistration[] = [];
+    const seededEmrMap = new Map<string, PatientEmrProfile>();
 
     samplePatients.forEach((p, idx) => {
       const qNum = idx + 1;
       const rmNumber = p.rmNumber || `RM-${String(qNum).padStart(4, '0')}`;
 
-      writeHistoricalVisit('2026-11-24', qNum, p, p.nov24, idx);
-      writeHistoricalVisit('2026-12-01', qNum, p, p.dec1, idx);
+      enqueueHistoricalVisit('2026-11-24', qNum, p, p.nov24, idx);
+      enqueueHistoricalVisit('2026-12-01', qNum, p, p.dec1, idx);
 
       const todayRegTime = buildWibDate(todayStr, 7, 15 + idx * 14);
       const todayNurseTime = buildWibDate(todayStr, 7, 24 + idx * 14);
@@ -2153,34 +2554,82 @@ export function AdminQueueView({
         todayPayload.dispensedAt = Timestamp.fromDate(todayPharmTime);
       }
 
-      registrationsBatch.set(doc(db, 'registrations', `${todayStr}_${qNum}`), todayPayload);
-
-      metaBatch.set(doc(db, 'publicQueue', `${todayStr}_${qNum}`), {
-        sessionDate: todayStr,
-        queueNumber: qNum,
-        maskedName: maskName(p.patientName),
-        maskedPhone: maskPhone(p.phone),
-        maskedComplaint: maskComplaint(),
-        gender: p.gender,
-        village: p.village,
-        status: p.todayStatus,
-        createdAt: Timestamp.fromDate(todayRegTime),
-        updatedAt: serverTimestamp(),
+      registrationWrites.push({
+        id: `${todayStr}_${qNum}`,
+        payload: todayPayload,
       });
 
-      metaBatch.set(doc(db, 'patientProfiles', p.phone), {
+      publicQueueWrites.push({
+        id: `${todayStr}_${qNum}`,
+        payload: {
+          sessionDate: todayStr,
+          queueNumber: qNum,
+          maskedName: safeMaskedName(p.patientName),
+          maskedPhone: safeMaskedPhone(p.phone),
+          maskedComplaint: maskComplaint(),
+          gender: p.gender,
+          village: p.village,
+          status: p.todayStatus,
+          createdAt: Timestamp.fromDate(todayRegTime),
+          updatedAt: serverTimestamp(),
+        },
+      });
+
+      patientProfileWrites.push({
+        id: p.phone,
+        payload: {
+          phone: p.phone,
+          patientName: p.patientName,
+          gender: p.gender,
+          village: p.village,
+          lastSessionDate: todayStr,
+          lastQueueNumber: qNum,
+          lastRegisteredAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+
+      patientEmrWrites.push({
+        id: p.phone,
+        payload: {
+          phone: p.phone,
+          rmNumber,
+          patientName: p.patientName,
+          gender: p.gender,
+          village: p.village,
+          nik: p.nik || '',
+          birthDate: p.birthDate || '',
+          bloodType: p.bloodType || '-',
+          addressDetail: p.addressDetail || '',
+          allergies: p.allergies || '',
+          chronicConditions: p.chronicConditions || '',
+          insuranceType: p.insuranceType || 'Umum',
+          bpjsNumber: p.bpjsNumber || '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+
+      seededTodayRegistrations.push({
+        id: `${todayStr}_${qNum}`,
+        sessionDate: todayStr,
+        queueNumber: qNum,
+        rmNumber,
         phone: p.phone,
         patientName: p.patientName,
         gender: p.gender,
         village: p.village,
-        lastSessionDate: todayStr,
-        lastQueueNumber: qNum,
-        lastRegisteredAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        complaint: p.today.complaint,
+        status: p.todayStatus,
+        ticketCode: p.ticketCode,
+        totalPayment: p.today.payment ?? 0,
+        paymentStatus: p.todayStatus === 'served' ? 'paid' : 'unpaid',
+        createdAt: todayRegTime,
+        updatedAt: new Date(),
       });
 
-      metaBatch.set(doc(db, 'patientEmrProfiles', p.phone), {
+      seededEmrMap.set(p.phone, {
         phone: p.phone,
         rmNumber,
         patientName: p.patientName,
@@ -2194,12 +2643,38 @@ export function AdminQueueView({
         chronicConditions: p.chronicConditions || '',
         insuranceType: p.insuranceType || 'Umum',
         bpjsNumber: p.bpjsNumber || '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
       });
     });
 
-    metaBatch.set(doc(db, 'clinicSessions', '2026-11-24'), {
+    const commitInChunks = async (
+      colName: string,
+      items: Array<{ id: string; payload: Record<string, unknown> }>,
+      chunkSize: number
+    ) => {
+      for (let i = 0; i < items.length; i += chunkSize) {
+        const chunk = items.slice(i, i + chunkSize);
+        const chunkBatch = writeBatch(db);
+        for (const item of chunk) {
+          chunkBatch.set(doc(db, colName, item.id), item.payload);
+        }
+        try {
+          await chunkBatch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `${colName}/${chunk[0]?.id ?? ''}`);
+        }
+      }
+    };
+
+    // Commit in small batches so each Firestore request stays well below the 1,000-expression evaluation limit
+    await commitInChunks('registrations', registrationWrites, 2);
+    await commitInChunks('publicQueue', publicQueueWrites, 5);
+    await commitInChunks('patientProfiles', patientProfileWrites, 5);
+    await commitInChunks('patientEmrProfiles', patientEmrWrites, 4);
+
+    const sessionAndSettingsBatch = writeBatch(db);
+    sessionAndSettingsBatch.set(doc(db, 'clinicSessions', '2026-11-24'), {
       sessionDate: '2026-11-24',
       lastQueueNumber: 10,
       currentServingNumber: 0,
@@ -2208,8 +2683,7 @@ export function AdminQueueView({
       isOpen: false,
       updatedAt: serverTimestamp(),
     });
-
-    metaBatch.set(doc(db, 'clinicSessions', '2026-12-01'), {
+    sessionAndSettingsBatch.set(doc(db, 'clinicSessions', '2026-12-01'), {
       sessionDate: '2026-12-01',
       lastQueueNumber: 10,
       currentServingNumber: 0,
@@ -2218,8 +2692,7 @@ export function AdminQueueView({
       isOpen: false,
       updatedAt: serverTimestamp(),
     });
-
-    metaBatch.set(doc(db, 'clinicSessions', todayStr), {
+    sessionAndSettingsBatch.set(doc(db, 'clinicSessions', todayStr), {
       sessionDate: todayStr,
       lastQueueNumber: 10,
       currentServingNumber: 7,
@@ -2228,9 +2701,30 @@ export function AdminQueueView({
       isOpen: true,
       updatedAt: serverTimestamp(),
     });
+    sessionAndSettingsBatch.set(doc(db, 'clinicSettings', 'schedule'), {
+      openDays: DEFAULT_OPEN_DAYS,
+      clinicName: clinicProfile.clinicName.slice(0, MAX_CLINIC_NAME_LENGTH),
+      clinicAddress: clinicProfile.clinicAddress.slice(0, MAX_CLINIC_ADDRESS_LENGTH),
+      clinicHours: clinicProfile.clinicHours.slice(0, MAX_CLINIC_HOURS_LENGTH),
+      updatedAt: serverTimestamp(),
+    });
+    try {
+      await sessionAndSettingsBatch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `clinicSessions/${todayStr}`);
+    }
 
-    await registrationsBatch.commit();
-    await metaBatch.commit();
+    try {
+      await setDoc(
+        doc(db, 'queue_summary', todayStr),
+        buildQueueSummaryPayloadFromRegistrations(todayStr, seededTodayRegistrations)
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `queue_summary/${todayStr}`);
+    }
+
+    fetchedEmrPhonesRef.current = new Set(seededEmrMap.keys());
+    setEmrByPhone(seededEmrMap);
   };
 
   // One-time demo seed / upgrade to standard EMR + multi-role clinic workflow (Admin only)
@@ -2248,18 +2742,26 @@ export function AdminQueueView({
 
     const runInitialMigration = async () => {
       try {
-        const [newMarkerSnap, emrMarkerSnap, oldAndiSnap, oldIsdaSnap] = await Promise.all([
-          getDoc(doc(db, 'patientProfiles', '081234560001')),
-          getDoc(doc(db, 'patientEmrProfiles', '081234560001')),
-          getDoc(doc(db, 'patientProfiles', '082333899901')),
-          getDoc(doc(db, 'patientProfiles', '082333899902')),
-        ]);
+        const [newMarkerSnap, emrMarkerSnap, oldAndiSnap, oldIsdaSnap, todaySessionSnap] =
+          await Promise.all([
+            getDoc(doc(db, 'patientProfiles', '081234560001')),
+            getDoc(doc(db, 'patientEmrProfiles', '081234560001')),
+            getDoc(doc(db, 'patientProfiles', '082333899901')),
+            getDoc(doc(db, 'patientProfiles', '082333899902')),
+            getDoc(doc(db, 'clinicSessions', defaultSessionDate)),
+          ]);
+
+        const isStaleDemoFromPriorDay =
+          newMarkerSnap.exists() &&
+          newMarkerSnap.data()?.patientName === 'H. Ahmad Fauzi' &&
+          !todaySessionSnap.exists();
 
         const needsCleanup =
           !newMarkerSnap.exists() ||
           !emrMarkerSnap.exists() ||
           oldAndiSnap.exists() ||
-          oldIsdaSnap.exists();
+          oldIsdaSnap.exists() ||
+          isStaleDemoFromPriorDay;
 
         if (needsCleanup) {
           await resetAndSeedTenSamplePatients();
@@ -2270,6 +2772,9 @@ export function AdminQueueView({
           );
         }
       } catch (error) {
+        if (error instanceof Error && error.message.startsWith('{"error":')) {
+          throw error;
+        }
         handleFirestoreError(error, OperationType.WRITE, 'registrations');
       }
     };
@@ -2296,7 +2801,7 @@ export function AdminQueueView({
           <div>
             <h2 className="text-xl font-bold text-slate-900">Login Petugas Klinik</h2>
             <p className="text-xs text-slate-500">
-              {CLINIC_NAME} · Admin, Suster, Dokter & Apoteker
+              {clinicProfile.clinicName} · Admin, Suster, Dokter & Apoteker
             </p>
           </div>
         </div>
@@ -2429,12 +2934,14 @@ export function AdminQueueView({
       ? [
           ['queue', 'Antrian Pasien'],
           ['emr', 'Rekam Medis'],
-          ['schedule', 'Jadwal Buka'],
+          ['reports', 'Laporan'],
+          ['schedule', 'Profil & Jadwal Klinik'],
           ['account', 'Akun'],
         ]
       : [
           ['queue', 'Antrian Pasien'],
           ['emr', 'Rekam Medis'],
+          ['reports', 'Laporan'],
           ['account', 'Akun'],
         ];
 
@@ -2476,57 +2983,94 @@ export function AdminQueueView({
             ];
 
   return (
-    <div className="space-y-6">
-      {/* Staff Top Header & Section Tabs */}
-      <section className="no-print bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 lg:px-7 lg:py-5 space-y-3.5 lg:space-y-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5 lg:gap-2 text-xs lg:text-[13px]">
-            <span className="font-medium text-teal-700 truncate">
-              {CLINIC_NAME} · {staffDisplayName || formatAdminIdentity(user.email)}
-            </span>
-            <span
-              className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${ROLE_BADGE_CLASSES[staffRole]}`}
+    <div className="space-y-5">
+      {/* Staff Top Navigation Bar & Breadcrumb Strip (matching RME design) */}
+      <section className="no-print bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="px-4 sm:px-6 lg:px-7 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-6 min-w-0 flex-wrap">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200/80 flex items-center justify-center text-teal-700 shrink-0">
+                <Stethoscope className="w-5 h-5" />
+              </div>
+              <div className="leading-tight">
+                <p className="text-sm font-bold text-slate-900 whitespace-nowrap">
+                  {clinicProfile.clinicName}
+                </p>
+                <p className="text-[11px] text-slate-500 whitespace-nowrap">
+                  Klinik Pratama &amp; RME
+                </p>
+              </div>
+            </div>
+
+            <nav
+              aria-label="Navigasi modul petugas"
+              className="flex items-center gap-1 sm:gap-2 overflow-x-auto"
             >
-              {STAFF_ROLE_LABELS[staffRole]}
-            </span>
+              {availableTabs.map(([tabKey, label]) => {
+                const isActive = adminTab === tabKey;
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => setAdminTab(tabKey)}
+                    className={`min-h-[42px] px-3 py-2 text-xs lg:text-[13px] font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'border-teal-700 text-teal-800 bg-teal-50/40 rounded-t-lg'
+                        : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-t-lg'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    {tabKey === 'emr' && (
+                      <span
+                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${ROLE_BADGE_CLASSES[staffRole]}`}
+                      >
+                        {STAFF_ROLE_LABELS[staffRole]}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
           </div>
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg sm:text-xl lg:text-2xl font-bold text-slate-900 min-w-0 tracking-tight">
-              {adminTab === 'emr'
-                ? 'Rekam Medis Elektronik'
-                : 'Portal Antrian & Rekam Medis'}
-            </h2>
+
+          <div className="flex items-center gap-3 shrink-0 ml-auto">
+            <span className="hidden sm:inline text-xs font-medium text-slate-600 whitespace-nowrap">
+              {staffDisplayName || formatAdminIdentity(user.email)}
+            </span>
             <button
               type="button"
               onClick={handleSignOut}
-              className="min-h-[40px] lg:min-h-[42px] px-3.5 lg:px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs lg:text-[13px] font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-3.5 py-1.5 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
               <span>Keluar</span>
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 lg:gap-4">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto lg:overflow-visible">
-            {availableTabs.map(([tabKey, label]) => (
-              <button
-                key={tabKey}
-                type="button"
-                onClick={() => setAdminTab(tabKey)}
-                className={`min-h-[40px] px-3.5 sm:px-4 lg:px-5 py-1.5 text-xs lg:text-[13px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  adminTab === tabKey
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div className="bg-slate-50/80 border-t border-slate-100 px-4 sm:px-6 lg:px-7 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <p className="text-xs text-slate-500">
+            <span className="font-semibold text-slate-700">
+              {staffDisplayName || formatAdminIdentity(user.email)}
+            </span>
+            <span className="mx-1.5 text-slate-300">·</span>
+            <span>{STAFF_ROLE_LABELS[staffRole]}</span>
+            <span className="mx-1.5 text-slate-300">·</span>
+            <span className="text-slate-700 font-medium">
+              {adminTab === 'emr'
+                ? 'Modul Rekam Medis Elektronik (RME)'
+                : adminTab === 'reports'
+                  ? 'Modul Laporan Klinik & Statistik'
+                  : adminTab === 'schedule'
+                    ? 'Pengaturan Profil Klinik & Jadwal Buka'
+                    : adminTab === 'account'
+                      ? 'Pengaturan Akun Petugas'
+                      : 'Modul Antrian & Pelayanan'}
+            </span>
+          </p>
 
           {staffRole === 'admin' && adminTab === 'queue' && (
-            <div className="flex items-center gap-1 p-1 bg-teal-50/70 border border-teal-200/80 rounded-xl overflow-x-auto lg:overflow-visible">
+            <div className="flex items-center gap-1 p-0.5 bg-white border border-slate-200 rounded-xl overflow-x-auto">
               {(
                 [
                   ['admin', 'Semua'],
@@ -2542,10 +3086,10 @@ export function AdminQueueView({
                     setAdminStationPreview(roleKey);
                     setStatusFilter('all');
                   }}
-                  className={`min-h-[34px] lg:min-h-[38px] px-3 lg:px-3.5 py-1 text-xs lg:text-[13px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[30px] px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                     adminStationPreview === roleKey
                       ? 'bg-teal-700 text-white'
-                      : 'text-teal-900 hover:bg-teal-100/70'
+                      : 'text-slate-600 hover:bg-slate-100'
                   }`}
                 >
                   {label}
@@ -2557,114 +3101,243 @@ export function AdminQueueView({
       </section>
 
       {adminTab === 'schedule' && staffRole === 'admin' && (
-        <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 lg:p-7 space-y-5 lg:space-y-6">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Calendar className="w-5 h-5 text-teal-700" />
-              <h3 className="text-lg lg:text-xl font-bold text-slate-900">
-                Pengaturan Hari Buka Praktik
-              </h3>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Card 1: Identitas & Alamat Klinik (Editable Custom Clinic Profile) */}
+          <section className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 lg:p-7 space-y-5">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-teal-700" />
+                <h3 className="text-lg lg:text-xl font-bold text-slate-900">
+                  Identitas &amp; Alamat Klinik
+                </h3>
+              </div>
+              <p className="text-sm text-slate-600">
+                Sesuaikan nama klinik/praktik, alamat lengkap, dan jam pelayanan yang tampil di
+                halaman pasien, layar antrian TV, serta kop surat RM &amp; laporan.
+              </p>
             </div>
-            <p className="text-sm text-slate-600">
-              Pilih hari apa saja pasien dapat mengambil antrian (misal hanya Minggu, hanya Sabtu &
-              Minggu, atau setiap hari).
-            </p>
-          </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setScheduleFeedback(null);
-                setDraftOpenDays([...DEFAULT_OPEN_DAYS]);
-              }}
-              className="min-h-[40px] lg:min-h-[42px] px-3.5 lg:px-4 py-1.5 text-xs lg:text-[13px] font-semibold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors"
-            >
-              Setiap Hari
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setScheduleFeedback(null);
-                setDraftOpenDays([0]);
-              }}
-              className="min-h-[40px] lg:min-h-[42px] px-3.5 lg:px-4 py-1.5 text-xs lg:text-[13px] font-semibold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors"
-            >
-              Minggu Saja
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setScheduleFeedback(null);
-                setDraftOpenDays([6, 0]);
-              }}
-              className="min-h-[40px] lg:min-h-[42px] px-3.5 lg:px-4 py-1.5 text-xs lg:text-[13px] font-semibold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors"
-            >
-              Sabtu & Minggu Saja
-            </button>
-          </div>
+            <form onSubmit={handleSaveClinicProfile} className="space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="clinic-name-input"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Nama Klinik / Praktik Dokter *
+                </label>
+                <input
+                  id="clinic-name-input"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={MAX_CLINIC_NAME_LENGTH}
+                  value={draftClinicName}
+                  onChange={(e) => {
+                    setProfileFeedback(null);
+                    setDraftClinicName(e.target.value);
+                  }}
+                  placeholder="Contoh: Dr. H. Gunawan, MMRS"
+                  className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
+                />
+              </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 lg:gap-3">
-            {WEEKDAY_OPTIONS.map((day) => {
-              const active = draftOpenDays.includes(day.value);
-              return (
-                <button
-                  key={day.value}
-                  type="button"
-                  onClick={() => handleToggleDay(day.value)}
-                  className={`min-h-[52px] lg:min-h-[68px] px-3 py-2.5 rounded-xl border text-sm lg:text-[15px] font-semibold transition-colors flex flex-col items-center justify-center ${
-                    active
-                      ? 'bg-teal-700 border-teal-700 text-white'
-                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="clinic-address-input"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Alamat Lengkap Klinik *
+                </label>
+                <textarea
+                  id="clinic-address-input"
+                  rows={2}
+                  required
+                  minLength={3}
+                  maxLength={MAX_CLINIC_ADDRESS_LENGTH}
+                  value={draftClinicAddress}
+                  onChange={(e) => {
+                    setProfileFeedback(null);
+                    setDraftClinicAddress(e.target.value);
+                  }}
+                  placeholder="Contoh: Prupuh, Kec. Panceng, Kabupaten Gresik"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white resize-y"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="clinic-hours-input"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Jam Pelayanan *
+                </label>
+                <input
+                  id="clinic-hours-input"
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={MAX_CLINIC_HOURS_LENGTH}
+                  value={draftClinicHours}
+                  onChange={(e) => {
+                    setProfileFeedback(null);
+                    setDraftClinicHours(e.target.value);
+                  }}
+                  placeholder="Contoh: 06.00 – 21.00 WIB"
+                  className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
+                />
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs text-slate-700 space-y-1">
+                <p className="font-semibold text-slate-900">Pratinjau Kop &amp; Header Klinik:</p>
+                <p className="font-bold text-slate-900">
+                  {draftClinicName.trim() || clinicProfile.clinicName}
+                </p>
+                <p className="inline-flex items-start gap-1.5 text-slate-600">
+                  <MapPin className="w-3.5 h-3.5 text-teal-700 shrink-0 mt-0.5" />
+                  <span>{draftClinicAddress.trim() || clinicProfile.clinicAddress}</span>
+                </p>
+                <p className="text-slate-500">
+                  Jam Buka: {draftClinicHours.trim() || clinicProfile.clinicHours}
+                </p>
+              </div>
+
+              {profileFeedback && (
+                <p
+                  className={`text-xs font-medium rounded-xl px-3.5 py-2.5 border ${
+                    profileFeedback.type === 'success'
+                      ? 'text-teal-800 bg-teal-50 border-teal-200'
+                      : 'text-rose-800 bg-rose-50 border-rose-200'
                   }`}
                 >
-                  <span>{day.label}</span>
-                  <span
-                    className={`text-[11px] lg:text-xs font-normal ${active ? 'text-teal-100' : 'text-slate-400'}`}
+                  {profileFeedback.text}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={profileBusy}
+                className="min-h-[48px] px-6 py-3 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <Save className="w-4 h-4" />
+                <span>{profileBusy ? 'Menyimpan...' : 'Simpan Identitas Klinik'}</span>
+              </button>
+            </form>
+          </section>
+
+          {/* Card 2: Hari Buka Praktik */}
+          <section className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 lg:p-7 space-y-5 lg:space-y-6">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-5 h-5 text-teal-700" />
+                <h3 className="text-lg lg:text-xl font-bold text-slate-900">
+                  Pengaturan Hari Buka Praktik
+                </h3>
+              </div>
+              <p className="text-sm text-slate-600">
+                Pilih hari apa saja pasien dapat mengambil antrian (misal hanya Minggu, hanya
+                Sabtu &amp; Minggu, atau setiap hari).
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setScheduleFeedback(null);
+                  setDraftOpenDays([...DEFAULT_OPEN_DAYS]);
+                }}
+                className="min-h-[40px] lg:min-h-[42px] px-3.5 lg:px-4 py-1.5 text-xs lg:text-[13px] font-semibold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors"
+              >
+                Setiap Hari
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScheduleFeedback(null);
+                  setDraftOpenDays([0]);
+                }}
+                className="min-h-[40px] lg:min-h-[42px] px-3.5 lg:px-4 py-1.5 text-xs lg:text-[13px] font-semibold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors"
+              >
+                Minggu Saja
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScheduleFeedback(null);
+                  setDraftOpenDays([6, 0]);
+                }}
+                className="min-h-[40px] lg:min-h-[42px] px-3.5 lg:px-4 py-1.5 text-xs lg:text-[13px] font-semibold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors"
+              >
+                Sabtu &amp; Minggu Saja
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 lg:gap-3">
+              {WEEKDAY_OPTIONS.map((day) => {
+                const active = draftOpenDays.includes(day.value);
+                return (
+                  <button
+                    key={day.value}
+                    type="button"
+                    onClick={() => handleToggleDay(day.value)}
+                    className={`min-h-[52px] lg:min-h-[68px] px-3 py-2.5 rounded-xl border text-sm lg:text-[15px] font-semibold transition-colors flex flex-col items-center justify-center ${
+                      active
+                        ? 'bg-teal-700 border-teal-700 text-white'
+                        : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
                   >
-                    {active ? 'Buka' : 'Tutup'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                    <span>{day.label}</span>
+                    <span
+                      className={`text-[11px] lg:text-xs font-normal ${active ? 'text-teal-100' : 'text-slate-400'}`}
+                    >
+                      {active ? 'Buka' : 'Tutup'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs lg:text-sm text-slate-700 space-y-1">
-            <p className="font-semibold text-slate-900">Pratinjau Jadwal untuk Pasien:</p>
-            <p>
-              {formatOpenDaysSummary(draftOpenDays)} · {CLINIC_HOURS_LABEL}
-            </p>
-          </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs lg:text-sm text-slate-700 space-y-1">
+              <p className="font-semibold text-slate-900">Pratinjau Jadwal untuk Pasien:</p>
+              <p>
+                {formatOpenDaysSummary(draftOpenDays)} · {clinicProfile.clinicHours}
+              </p>
+            </div>
 
-          {scheduleFeedback && (
-            <p
-              className={`text-xs font-medium rounded-xl px-3.5 py-2.5 border ${
-                scheduleFeedback.type === 'success'
-                  ? 'text-teal-800 bg-teal-50 border-teal-200'
-                  : 'text-rose-800 bg-rose-50 border-rose-200'
-              }`}
+            {scheduleFeedback && (
+              <p
+                className={`text-xs font-medium rounded-xl px-3.5 py-2.5 border ${
+                  scheduleFeedback.type === 'success'
+                    ? 'text-teal-800 bg-teal-50 border-teal-200'
+                    : 'text-rose-800 bg-rose-50 border-rose-200'
+                }`}
+              >
+                {scheduleFeedback.text}
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={scheduleBusy}
+              onClick={handleSaveSchedule}
+              className="min-h-[48px] px-6 py-3 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
             >
-              {scheduleFeedback.text}
-            </p>
-          )}
-
-          <button
-            type="button"
-            disabled={scheduleBusy}
-            onClick={handleSaveSchedule}
-            className="min-h-[48px] px-6 py-3 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            <Save className="w-4 h-4" />
-            <span>{scheduleBusy ? 'Menyimpan...' : 'Simpan Jadwal Hari Buka'}</span>
-          </button>
-        </section>
+              <Save className="w-4 h-4" />
+              <span>{scheduleBusy ? 'Menyimpan...' : 'Simpan Jadwal Hari Buka'}</span>
+            </button>
+          </section>
+        </div>
       )}
 
       {adminTab === 'emr' && (
         <RekamMedisView
-          emrProfiles={emrProfiles}
-          loadingEmrProfiles={loadingEmrProfiles}
+          emrCache={emrByPhone}
+          onEmrProfileSaved={upsertCachedEmrProfile}
           staffRole={staffRole}
+          currentStaffName={staffDisplayName || formatAdminIdentity(user.email)}
+          currentStaffUid={user.uid}
+          currentSipNumber={staffSipNumber}
+          clinicProfile={clinicProfile}
           statusLabels={STATUS_LABELS}
           statusClasses={STATUS_CLASSES}
           onOpenWalkInForPatient={(patient) => {
@@ -2675,10 +3348,23 @@ export function AdminQueueView({
         />
       )}
 
+      {adminTab === 'reports' && (
+        <LaporanView
+          defaultSessionDate={defaultSessionDate}
+          emrByPhone={emrByPhone}
+          ensureEmrLoadedForPhones={ensureEmrLoadedForPhones}
+          clinicProfile={clinicProfile}
+          statusLabels={STATUS_LABELS}
+          mapRegistrationDoc={mapRegistrationDoc}
+        />
+      )}
+
       {adminTab === 'account' && (
         <StaffAccountSection
           user={user}
           staffRole={staffRole}
+          currentDisplayName={staffDisplayName}
+          currentSipNumber={staffSipNumber}
           actionBusy={actionBusy}
           onResetDemoData={async () => {
             setActionBusy(true);
@@ -2686,10 +3372,15 @@ export function AdminQueueView({
               await resetAndSeedTenSamplePatients();
               setHistoryTargetPatient(null);
               closeWorkflowModal();
+              setSelectedDate(defaultSessionDate);
+              setAdminTab('queue');
               setActionMessage(
                 'Seluruh data lama dihapus dan 10 pasien baru lengkap dengan Nomor RM, SOAP, ICD-10, & riwayat berhasil dibuat.'
               );
             } catch (error) {
+              if (error instanceof Error && error.message.startsWith('{"error":')) {
+                throw error;
+              }
               handleFirestoreError(error, OperationType.WRITE, 'registrations');
             } finally {
               setActionBusy(false);
@@ -3149,6 +3840,7 @@ export function AdminQueueView({
                       setActionBusy(true);
                       try {
                         await resetAndSeedTenSamplePatients();
+                        setSelectedDate(defaultSessionDate);
                         setActionMessage(
                           '10 pasien sample lengkap dengan Nomor RM, SOAP, ICD-10 & riwayat berhasil dibuat.'
                         );
@@ -3226,6 +3918,15 @@ export function AdminQueueView({
                             >
                               {STATUS_LABELS[patient.status]}
                             </span>
+                            {patient.isLocked && (
+                              <span
+                                title={`Dikunci oleh ${patient.lockedByName || 'Petugas'}`}
+                                className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 inline-flex items-center gap-1"
+                              >
+                                <Lock className="w-3 h-3" />
+                                Terkunci
+                              </span>
+                            )}
                             {patient.paymentStatus === 'paid' && (
                               <span className="text-[11px] lg:text-xs font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
                                 Lunas {formatRupiah(patient.totalPayment)}
@@ -3598,7 +4299,7 @@ export function AdminQueueView({
                           {/* Served or Skipped */}
                           {(patient.status === 'served' || patient.status === 'skipped') && (
                             <>
-                              {patient.status === 'served' && (
+                              {patient.status === 'served' && !patient.isLocked && (
                                 <>
                                   {staffRole === 'admin' && (
                                     <button
@@ -3632,23 +4333,25 @@ export function AdminQueueView({
                                   )}
                                 </>
                               )}
-                              <button
-                                type="button"
-                                disabled={actionBusy}
-                                onClick={() => {
-                                  const restoreStatus: RegistrationStatus =
-                                    staffRole === 'dokter'
-                                      ? 'ready_doctor'
-                                      : staffRole === 'apoteker'
-                                        ? 'ready_pharmacy'
-                                        : 'waiting';
-                                  void handleSetStatus(patient, restoreStatus);
-                                }}
-                                className="min-h-[42px] px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs lg:text-[13px] font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                              >
-                                <RotateCcw className="w-4 h-4" />
-                                <span>Kembalikan</span>
-                              </button>
+                              {!patient.isLocked && (
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => {
+                                    const restoreStatus: RegistrationStatus =
+                                      staffRole === 'dokter'
+                                        ? 'ready_doctor'
+                                        : staffRole === 'apoteker'
+                                          ? 'ready_pharmacy'
+                                          : 'waiting';
+                                    void handleSetStatus(patient, restoreStatus);
+                                  }}
+                                  className="min-h-[42px] px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs lg:text-[13px] font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                >
+                                  <RotateCcw className="w-4 h-4" />
+                                  <span>Kembalikan</span>
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -3759,7 +4462,7 @@ export function AdminQueueView({
         loadingHistory={loadingHistory}
         canEditSelectedDateRow={(id) => {
           const row = registrations.find((r) => r.id === id);
-          if (!row) return false;
+          if (!row || row.isLocked) return false;
           if (staffRole === 'admin') return true;
           if (staffRole === 'suster') {
             return (
@@ -3787,13 +4490,20 @@ export function AdminQueueView({
         }}
         statusLabels={STATUS_LABELS}
         statusClasses={STATUS_CLASSES}
+        currentDoctorSip={staffSipNumber}
+        clinicProfile={clinicProfile}
+        onOpenMedicalLetter={(visit, type) => setLetterModalTarget({ visit, type })}
       />
 
       <WalkInQueueModal
         isOpen={walkInModalOpen}
         sessionDate={selectedDate}
         initialPatient={walkInInitialPatient}
-        existingEmrProfiles={emrProfiles}
+        existingEmrByPhone={emrByPhone}
+        onEmrProfileSaved={upsertCachedEmrProfile}
+        actorUid={user.uid}
+        actorName={staffDisplayName || formatAdminIdentity(user.email)}
+        actorRole={staffRole}
         onClose={() => {
           setWalkInModalOpen(false);
           setWalkInInitialPatient(null);
@@ -3804,6 +4514,24 @@ export function AdminQueueView({
           setAdminTab('queue');
           setActionMessage(message);
         }}
+      />
+
+      <MedicalLetterModal
+        open={Boolean(letterModalTarget)}
+        initialType={letterModalTarget?.type ?? 'sick'}
+        visit={letterModalTarget?.visit ?? null}
+        patientProfile={
+          letterModalTarget?.visit.phone
+            ? emrByPhone.get(letterModalTarget.visit.phone) ?? null
+            : null
+        }
+        clinicProfile={clinicProfile}
+        currentDoctorName={staffDisplayName || formatAdminIdentity(user.email)}
+        currentDoctorSip={staffSipNumber}
+        actorUid={user.uid}
+        actorName={staffDisplayName || formatAdminIdentity(user.email)}
+        actorRole={staffRole}
+        onClose={() => setLetterModalTarget(null)}
       />
     </div>
   );

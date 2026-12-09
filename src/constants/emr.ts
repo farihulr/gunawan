@@ -1,10 +1,8 @@
 import type { BloodType, InsuranceType } from '../types/queue';
+import type { Icd10Entry } from './icd10Catalog';
 
-export interface Icd10Entry {
-  code: string;
-  name: string;
-  category: string;
-}
+export type { Icd10Entry };
+export { ICD10_CATALOG, ICD10_CATEGORIES } from './icd10Catalog';
 
 export const BLOOD_TYPES: readonly BloodType[] = ['-', 'A', 'B', 'AB', 'O'] as const;
 

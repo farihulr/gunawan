@@ -21,10 +21,8 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  CLINIC_ADDRESS_FULL,
-  CLINIC_HOURS_LABEL,
-  CLINIC_NAME,
   COOLDOWN_MS,
+  DEFAULT_CLINIC_PROFILE,
   formatOpenDaysSummary,
   formatQueueNumber,
   formatRemainingCooldown,
@@ -46,17 +44,20 @@ import {
   MAX_PATIENT_NAME_LENGTH,
   MIN_COMPLAINT_LENGTH,
   MIN_PATIENT_NAME_LENGTH,
+  type ClinicProfile,
   type ClinicSession,
   type LocalTicket,
   type PatientGender,
   type RegistrationStatus,
 } from '../types/queue';
+import { applyNewRegistrationToSummary } from '../utils/queueSummary';
 
 interface PatientQueueViewProps {
   sessionDate: string;
   formattedDate: string;
   todayDayOfWeek: number;
   openDays: number[];
+  clinicProfile?: ClinicProfile;
   session: ClinicSession | null;
   sessionLoading: boolean;
   tickets: LocalTicket[];
@@ -103,6 +104,7 @@ export function PatientQueueView({
   formattedDate,
   todayDayOfWeek,
   openDays,
+  clinicProfile = DEFAULT_CLINIC_PROFILE,
   session,
   sessionLoading,
   tickets,
@@ -138,7 +140,7 @@ export function PatientQueueView({
   const lastServedNumber = session?.lastServedNumber ?? 0;
 
   const board = usePublicQueueBoard(sessionDate, currentServingNumber);
-  const { publicQueue, loadingPublicQueue } = board;
+  const { publicQueue, totalPasienSesiIni, loadingPublicQueue } = board;
 
   const latestTicket = tickets.length > 0 ? tickets[0] : null;
   const shouldShowForm = tickets.length === 0 || showFormWhenHasTicket;
@@ -269,7 +271,7 @@ export function PatientQueueView({
   const getTicketStatusText = (ticketNumber: number) => {
     const liveItem = publicQueue.find((item) => item.queueNumber === ticketNumber);
 
-    if (liveItem?.status === 'in_nurse') {
+    if (liveItem?.status === 'in_nurse' || board.inNurseItem?.queueNumber === ticketNumber) {
       return {
         label: 'Cek Fisik Suster',
         detail: 'Silakan menuju meja perawat untuk cek tensi, suhu & gula.',
@@ -289,7 +291,11 @@ export function PatientQueueView({
         tone: 'text-indigo-900 bg-indigo-50 border-indigo-200',
       };
     }
-    if (liveItem?.status === 'serving' || (!liveItem && currentServingNumber === ticketNumber)) {
+    if (
+      liveItem?.status === 'serving' ||
+      board.servingItem?.queueNumber === ticketNumber ||
+      (!liveItem && currentServingNumber === ticketNumber)
+    ) {
       return {
         label: 'Di Ruang Dokter',
         detail: 'Giliran Anda sekarang. Silakan masuk ke ruang periksa dokter.',
@@ -309,7 +315,10 @@ export function PatientQueueView({
         tone: 'text-violet-900 bg-violet-50 border-violet-200',
       };
     }
-    if (liveItem?.status === 'in_pharmacy') {
+    if (
+      liveItem?.status === 'in_pharmacy' ||
+      board.inPharmacyItem?.queueNumber === ticketNumber
+    ) {
       return {
         label: 'Di Loket Apotek',
         detail: 'Silakan menuju apotek untuk pengambilan obat & pembayaran.',
@@ -323,11 +332,14 @@ export function PatientQueueView({
         tone: 'text-rose-800 bg-rose-50 border-rose-200',
       };
     }
+    const earliestSummaryQueue =
+      publicQueue.length > 0 ? publicQueue[0].queueNumber : 0;
     if (
       liveItem?.status === 'served' ||
       (!liveItem &&
         (lastServedNumber >= ticketNumber ||
-          (currentServingNumber > ticketNumber && currentServingNumber > 0)))
+          (currentServingNumber > ticketNumber && currentServingNumber > 0) ||
+          (earliestSummaryQueue > 0 && ticketNumber < earliestSummaryQueue)))
     ) {
       return {
         label: 'Selesai / Pulang',
@@ -337,13 +349,13 @@ export function PatientQueueView({
     }
 
     const waitingAhead =
-      publicQueue.length > 0
+      liveItem && publicQueue.length > 0
         ? publicQueue.filter((item) => item.status === 'waiting' && item.queueNumber < ticketNumber)
             .length
         : Math.max(
-            0,
+            board.waitingNurseCount > 0 ? 1 : 0,
             ticketNumber -
-              Math.max(currentServingNumber, lastServedNumber) -
+              Math.max(currentServingNumber, lastServedNumber, board.inNurseItem?.queueNumber ?? 0) -
               (currentServingNumber > 0 ? 0 : 1)
           );
 
@@ -411,10 +423,12 @@ export function PatientQueueView({
       const assignedNumber = await runTransaction(db, async (tx) => {
         const sessionRef = doc(db, 'clinicSessions', sessionDate);
         const profileRef = doc(db, 'patientProfiles', normalizedPhone);
+        const summaryRef = doc(db, 'queue_summary', sessionDate);
 
-        const [sessionSnap, profileSnap] = await Promise.all([
+        const [sessionSnap, profileSnap, summarySnap] = await Promise.all([
           tx.get(sessionRef),
           tx.get(profileRef),
+          tx.get(summaryRef),
         ]);
 
         if (sessionSnap.exists() && sessionSnap.data().isOpen === false) {
@@ -496,11 +510,14 @@ export function PatientQueueView({
           updatedAt: serverTimestamp(),
         });
 
+        const maskedPatientName = maskName(finalName);
+        const maskedPatientPhone = maskPhone(normalizedPhone);
+
         tx.set(publicRef, {
           sessionDate,
           queueNumber: nextNumber,
-          maskedName: maskName(finalName),
-          maskedPhone: maskPhone(normalizedPhone),
+          maskedName: maskedPatientName,
+          maskedPhone: maskedPatientPhone,
           maskedComplaint: maskComplaint(),
           gender: finalGender,
           village: finalVillage,
@@ -508,6 +525,23 @@ export function PatientQueueView({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+
+        tx.set(
+          summaryRef,
+          applyNewRegistrationToSummary(
+            summarySnap.exists() ? (summarySnap.data() as Record<string, unknown>) : null,
+            sessionDate,
+            {
+              queueNumber: nextNumber,
+              maskedName: maskedPatientName,
+              maskedPhone: maskedPatientPhone,
+              gender: finalGender,
+              village: finalVillage,
+              status: 'waiting',
+            },
+            nextNumber
+          )
+        );
 
         return nextNumber;
       });
@@ -583,6 +617,7 @@ export function PatientQueueView({
             isClinicOpen={isClinicOpen}
             sessionLoading={sessionLoading}
             board={board}
+            clinicProfile={clinicProfile}
             variant="card"
             onOpenDisplay={onOpenQueueDisplay}
           />
@@ -595,11 +630,11 @@ export function PatientQueueView({
             </span>
             <span className="inline-flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              {CLINIC_HOURS_LABEL}
+              {clinicProfile.clinicHours}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              {CLINIC_ADDRESS_FULL}
+              {clinicProfile.clinicAddress}
             </span>
           </div>
 
@@ -690,10 +725,10 @@ export function PatientQueueView({
                   {!isScheduledOpenToday ? (
                     <>
                       <p className="font-semibold">
-                        Praktik {CLINIC_NAME} hari ini tutup.
+                        Praktik {clinicProfile.clinicName} hari ini tutup.
                       </p>
                       <p className="text-xs text-rose-900">
-                        Jadwal buka yang aktif: <strong>{openDaysSummary}</strong> ({CLINIC_HOURS_LABEL}).
+                        Jadwal buka yang aktif: <strong>{openDaysSummary}</strong> ({clinicProfile.clinicHours}).
                         {nextOpenInfo
                           ? ` Praktik buka kembali pada ${nextOpenInfo.formattedDate}.`
                           : ''}
@@ -994,7 +1029,7 @@ export function PatientQueueView({
             </p>
           </div>
           <span className="text-xs font-medium text-slate-600 tabular-nums">
-            {publicQueue.length} pasien terdaftar
+            {totalPasienSesiIni} pasien terdaftar
           </span>
         </div>
 

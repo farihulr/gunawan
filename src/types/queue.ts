@@ -28,10 +28,16 @@ export const MAX_EXAM_NOTE_LENGTH = 500;
 export const MAX_ICD10_CODE_LENGTH = 15;
 export const MAX_ICD10_NAME_LENGTH = 150;
 export const MAX_DOCTOR_DIAGNOSIS_LENGTH = 500;
+export const MAX_DOCTOR_NAME_LENGTH = 80;
+export const MAX_SIP_NUMBER_LENGTH = 60;
 export const MAX_MEDICAL_ACTION_LENGTH = 300;
 export const MAX_PRESCRIPTION_LENGTH = 600;
 export const MAX_FOLLOW_UP_NOTE_LENGTH = 400;
 export const MAX_PHARMACY_NOTE_LENGTH = 400;
+export const MAX_AUDIT_SUMMARY_LENGTH = 300;
+export const MAX_CLINIC_NAME_LENGTH = 80;
+export const MAX_CLINIC_ADDRESS_LENGTH = 160;
+export const MAX_CLINIC_HOURS_LENGTH = 60;
 
 export type StaffRole = 'admin' | 'suster' | 'dokter' | 'apoteker';
 export type PatientGender = 'Laki-laki' | 'Perempuan';
@@ -53,6 +59,7 @@ export interface StaffAccount {
   email: string;
   role: StaffRole;
   displayName?: string;
+  sipNumber?: string;
   createdAt: Date | null;
 }
 
@@ -66,8 +73,17 @@ export interface ClinicSession {
   updatedAt: Date | null;
 }
 
+export interface ClinicProfile {
+  clinicName: string;
+  clinicAddress: string;
+  clinicHours: string;
+}
+
 export interface ClinicScheduleSettings {
   openDays: number[];
+  clinicName?: string;
+  clinicAddress?: string;
+  clinicHours?: string;
   updatedAt: Date | null;
 }
 
@@ -83,6 +99,9 @@ export interface PatientProfile {
   updatedAt: Date | null;
 }
 
+export type SatusehatSyncStatus = 'pending' | 'synced' | 'error';
+export type SatusehatMode = 'sandbox' | 'production';
+
 export interface PatientEmrProfile {
   phone: string;
   rmNumber: string;
@@ -97,6 +116,7 @@ export interface PatientEmrProfile {
   chronicConditions?: string;
   insuranceType?: InsuranceType;
   bpjsNumber?: string;
+  satusehatIhsNumber?: string;
   createdAt: Date | null;
   updatedAt: Date | null;
 }
@@ -127,6 +147,9 @@ export interface PatientRegistration {
   icd10Code?: string;
   icd10Name?: string;
   doctorDiagnosis?: string;
+  doctorName?: string;
+  doctorUid?: string;
+  doctorSip?: string;
   medicalAction?: string;
   prescription?: string;
   followUpNote?: string;
@@ -135,7 +158,84 @@ export interface PatientRegistration {
   paymentStatus?: PaymentStatus;
   pharmacyNote?: string;
   dispensedAt?: Date | null;
+  satusehatStatus?: SatusehatSyncStatus;
+  satusehatMode?: SatusehatMode;
+  satusehatEncounterId?: string;
+  satusehatConditionId?: string;
+  satusehatIhsNumber?: string;
+  satusehatSyncedAt?: Date | null;
+  isLocked?: boolean;
+  lockedAt?: Date | null;
+  lockedByUid?: string;
+  lockedByName?: string;
   createdAt: Date | null;
+  updatedAt: Date | null;
+}
+
+export type AuditActionType =
+  | 'register'
+  | 'nurse_vitals'
+  | 'doctor_soap'
+  | 'pharmacy_dispense'
+  | 'status_change'
+  | 'lock_record'
+  | 'satusehat_sync'
+  | 'letter_print'
+  | 'emr_profile_update';
+
+export interface MedicalAuditLog {
+  id: string;
+  registrationId: string;
+  patientPhone: string;
+  patientName: string;
+  rmNumber?: string;
+  action: AuditActionType;
+  actorUid: string;
+  actorName: string;
+  actorRole: StaffRole;
+  summary: string;
+  changedFields: string[];
+  createdAt: Date | null;
+}
+
+export const MAX_QUEUE_SUMMARY_LIST = 15;
+
+export interface QueueSummaryDaftarItem {
+  queueNumber: number;
+  maskedName: string;
+  maskedPhone: string;
+  gender: PatientGender;
+  village: PancengVillage;
+  status: RegistrationStatus;
+}
+
+export interface QueueSummaryDoc {
+  sessionDate: string;
+  sedangDilayani: {
+    queueNumber: number;
+    maskedName: string;
+    roomLabel: string;
+  };
+  berikutnya: {
+    title: string;
+    queueNumber: number;
+    maskedName: string;
+    countLabel: string;
+  };
+  mejaSuster: {
+    queueNumber: number;
+    waitingCount: number;
+  };
+  ruangDokter: {
+    queueNumber: number;
+    readyCount: number;
+  };
+  loketApotek: {
+    queueNumber: number;
+    readyCount: number;
+  };
+  daftarRingkas: QueueSummaryDaftarItem[];
+  totalPasienSesiIni: number;
   updatedAt: Date | null;
 }
 

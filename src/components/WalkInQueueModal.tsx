@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { ChevronDown, UserPlus, X } from 'lucide-react';
-import { BLOOD_TYPES, getNextRmNumber, INSURANCE_TYPES } from '../constants/emr';
+import { BLOOD_TYPES, INSURANCE_TYPES } from '../constants/emr';
 import {
   formatQueueNumber,
   generateTicketCode,
@@ -28,13 +28,21 @@ import {
   type InsuranceType,
   type PatientEmrProfile,
   type PatientGender,
+  type StaffRole,
 } from '../types/queue';
+import { writeAuditLog } from '../utils/auditTrail';
+import { fetchNextRmNumberFromServer, fetchSingleEmrProfile } from '../utils/emrCache';
+import { applyNewRegistrationToSummary } from '../utils/queueSummary';
 
 interface WalkInQueueModalProps {
   isOpen: boolean;
   sessionDate: string;
   initialPatient: PatientEmrProfile | null;
-  existingEmrProfiles: PatientEmrProfile[];
+  existingEmrByPhone: Map<string, PatientEmrProfile>;
+  onEmrProfileSaved?: (profile: PatientEmrProfile) => void;
+  actorUid?: string;
+  actorName?: string;
+  actorRole?: StaffRole;
   onClose: () => void;
   onRegistered: (message: string) => void;
 }
@@ -43,7 +51,11 @@ export function WalkInQueueModal({
   isOpen,
   sessionDate,
   initialPatient,
-  existingEmrProfiles,
+  existingEmrByPhone,
+  onEmrProfileSaved,
+  actorUid = '',
+  actorName = '',
+  actorRole = 'admin',
   onClose,
   onRegistered,
 }: WalkInQueueModalProps) {
@@ -64,6 +76,7 @@ export function WalkInQueueModal({
   const [matchedExisting, setMatchedExisting] = useState<PatientEmrProfile | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const checkedPhoneRef = useRef<string>('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -100,28 +113,59 @@ export function WalkInQueueModal({
     }
   }, [isOpen, initialPatient]);
 
+  const applyMatchedProfile = (found: PatientEmrProfile) => {
+    setMatchedExisting(found);
+    setPatientName(found.patientName);
+    setGender(found.gender);
+    setVillage(found.village);
+    setBirthDate(found.birthDate || '');
+    setNik(found.nik || '');
+    setBloodType(found.bloodType || '-');
+    setInsuranceType(found.insuranceType || 'Umum');
+    setBpjsNumber(found.bpjsNumber || '');
+    setAddressDetail(found.addressDetail || '');
+    setAllergies(found.allergies || '');
+    setChronicConditions(found.chronicConditions || '');
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    checkedPhoneRef.current = '';
+    const norm = normalizePhoneNumber(phoneInput);
+    if (initialPatient || !isValidPhoneNumber(norm)) return;
+    const cached = existingEmrByPhone.get(norm);
+    if (cached) {
+      applyMatchedProfile(cached);
+      checkedPhoneRef.current = norm;
+      return;
+    }
+    if (norm.length < 10 || checkedPhoneRef.current === norm) return;
+    const timer = window.setTimeout(() => {
+      checkedPhoneRef.current = norm;
+      void fetchSingleEmrProfile(norm).then((found) => {
+        if (found) {
+          applyMatchedProfile(found);
+          onEmrProfileSaved?.(found);
+        }
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, phoneInput, initialPatient]);
+
   if (!isOpen) return null;
 
   const handlePhoneInputChange = (val: string) => {
     setPhoneInput(val);
     setErrorMsg(null);
     const norm = normalizePhoneNumber(val);
-    const found = existingEmrProfiles.find((p) => p.phone === norm);
+    const found = existingEmrByPhone.get(norm);
     if (found) {
-      setMatchedExisting(found);
-      setPatientName(found.patientName);
-      setGender(found.gender);
-      setVillage(found.village);
-      setBirthDate(found.birthDate || '');
-      setNik(found.nik || '');
-      setBloodType(found.bloodType || '-');
-      setInsuranceType(found.insuranceType || 'Umum');
-      setBpjsNumber(found.bpjsNumber || '');
-      setAddressDetail(found.addressDetail || '');
-      setAllergies(found.allergies || '');
-      setChronicConditions(found.chronicConditions || '');
+      applyMatchedProfile(found);
+      checkedPhoneRef.current = norm;
     } else if (matchedExisting && matchedExisting.phone !== norm) {
       setMatchedExisting(null);
+      checkedPhoneRef.current = '';
     }
   };
 
@@ -151,22 +195,27 @@ export function WalkInQueueModal({
     }
 
     const cleanNik = nik.replace(/\D/g, '').slice(0, MAX_NIK_LENGTH);
-    const rmNumber =
-      matchedExisting?.rmNumber ||
-      getNextRmNumber(existingEmrProfiles.map((p) => p.rmNumber));
-
     setSubmitting(true);
     try {
+      const existingOnServer =
+        matchedExisting ?? (await fetchSingleEmrProfile(normalizedPhone));
+      const cachedRms = Array.from(existingEmrByPhone.values()).map((p) => p.rmNumber);
+      const rmNumber =
+        existingOnServer?.rmNumber ||
+        (await fetchNextRmNumberFromServer(cachedRms));
+
       const ticketCode = generateTicketCode();
       const assignedQueueNumber = await runTransaction(db, async (tx) => {
         const sessionRef = doc(db, 'clinicSessions', sessionDate);
         const profileRef = doc(db, 'patientProfiles', normalizedPhone);
         const emrRef = doc(db, 'patientEmrProfiles', normalizedPhone);
+        const summaryRef = doc(db, 'queue_summary', sessionDate);
 
-        const [sessionSnap, profileSnap, emrSnap] = await Promise.all([
+        const [sessionSnap, profileSnap, emrSnap, summarySnap] = await Promise.all([
           tx.get(sessionRef),
           tx.get(profileRef),
           tx.get(emrRef),
+          tx.get(summaryRef),
         ]);
 
         const currentLast = sessionSnap.exists()
@@ -218,8 +267,7 @@ export function WalkInQueueModal({
           });
         }
 
-        const emrPayload = {
-          phone: normalizedPhone,
+        const emrUpdatePayload = {
           rmNumber,
           patientName: cleanName,
           gender,
@@ -237,11 +285,12 @@ export function WalkInQueueModal({
 
         if (!emrSnap.exists()) {
           tx.set(emrRef, {
-            ...emrPayload,
+            phone: normalizedPhone,
+            ...emrUpdatePayload,
             createdAt: serverTimestamp(),
           });
         } else {
-          tx.update(emrRef, emrPayload);
+          tx.update(emrRef, emrUpdatePayload);
         }
 
         tx.set(regRef, {
@@ -259,11 +308,14 @@ export function WalkInQueueModal({
           updatedAt: serverTimestamp(),
         });
 
+        const maskedPatientName = maskName(cleanName);
+        const maskedPatientPhone = maskPhone(normalizedPhone);
+
         tx.set(publicRef, {
           sessionDate,
           queueNumber: nextNumber,
-          maskedName: maskName(cleanName),
-          maskedPhone: maskPhone(normalizedPhone),
+          maskedName: maskedPatientName,
+          maskedPhone: maskedPatientPhone,
           maskedComplaint: maskComplaint(),
           gender,
           village,
@@ -272,15 +324,80 @@ export function WalkInQueueModal({
           updatedAt: serverTimestamp(),
         });
 
+        tx.set(
+          summaryRef,
+          applyNewRegistrationToSummary(
+            summarySnap.exists() ? (summarySnap.data() as Record<string, unknown>) : null,
+            sessionDate,
+            {
+              queueNumber: nextNumber,
+              maskedName: maskedPatientName,
+              maskedPhone: maskedPatientPhone,
+              gender,
+              village,
+              status: 'waiting',
+            },
+            nextNumber
+          )
+        );
+
         return nextNumber;
       });
+
+      onEmrProfileSaved?.({
+        phone: normalizedPhone,
+        rmNumber,
+        patientName: cleanName,
+        gender,
+        village,
+        nik: cleanNik,
+        birthDate: birthDate.trim().slice(0, 10),
+        bloodType,
+        addressDetail: addressDetail.trim().slice(0, MAX_ADDRESS_DETAIL_LENGTH),
+        allergies: allergies.trim().slice(0, MAX_ALLERGIES_LENGTH),
+        chronicConditions: chronicConditions.trim().slice(0, MAX_CHRONIC_CONDITIONS_LENGTH),
+        insuranceType,
+        bpjsNumber: bpjsNumber.trim().slice(0, MAX_BPJS_NUMBER_LENGTH),
+        satusehatIhsNumber: matchedExisting?.satusehatIhsNumber || '',
+        createdAt: matchedExisting?.createdAt ?? new Date(),
+        updatedAt: new Date(),
+      });
+
+      if (actorUid) {
+        void writeAuditLog({
+          registrationId: `${sessionDate}_${assignedQueueNumber}`,
+          patientPhone: normalizedPhone,
+          patientName: cleanName,
+          rmNumber,
+          action: 'register',
+          actorUid,
+          actorName: actorName || 'Petugas Loket',
+          actorRole,
+          summary: `Pendaftaran loket Antrian No. ${formatQueueNumber(assignedQueueNumber)} · Keluhan: ${cleanComplaint}`,
+          changedFields: ['queueNumber', 'rmNumber', 'complaint', 'status'],
+        });
+      }
 
       onRegistered(
         `Pasien ${cleanName} (${rmNumber}) terdaftar ke Antrian No. ${formatQueueNumber(assignedQueueNumber)}.`
       );
       onClose();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `registrations/${sessionDate}`);
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `registrations/${sessionDate}`);
+      } catch {
+        // Structured error logged above for diagnostics
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+        setErrorMsg(
+          'Izin akses ditolak saat menyimpan RM & antrian. Pastikan Anda masuk sebagai Admin, Dokter, atau Suster.'
+        );
+      } else if (msg.includes('Quota exceeded')) {
+        setErrorMsg('Kuota harian database tercapai. Silakan coba lagi besok.');
+      } else {
+        setErrorMsg('Gagal menyimpan RM & mendaftarkan antrian. Periksa koneksi lalu coba lagi.');
+      }
     } finally {
       setSubmitting(false);
     }

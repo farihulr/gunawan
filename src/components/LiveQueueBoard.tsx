@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Clock, Monitor } from 'lucide-react';
+import { ArrowLeft, Clock, Monitor } from 'lucide-react';
 import {
-  CLINIC_ADDRESS_FULL,
-  CLINIC_HOURS_LABEL,
-  CLINIC_NAME,
+  DEFAULT_CLINIC_PROFILE,
   formatQueueNumber,
 } from '../constants/panceng';
 import type { PublicQueueBoardState } from '../hooks/usePublicQueueBoard';
+import type { ClinicProfile } from '../types/queue';
 
 interface LiveQueueBoardProps {
   formattedDate: string;
   isClinicOpen: boolean;
   sessionLoading: boolean;
   board: PublicQueueBoardState;
+  clinicProfile?: ClinicProfile;
   variant?: 'card' | 'display';
   onOpenDisplay?: () => void;
   onNavigateHome?: () => void;
@@ -38,12 +38,14 @@ export function LiveQueueBoard({
   isClinicOpen,
   sessionLoading,
   board,
+  clinicProfile = DEFAULT_CLINIC_PROFILE,
   variant = 'card',
   onOpenDisplay,
   onNavigateHome,
 }: LiveQueueBoardProps) {
   const {
     publicQueue,
+    totalPasienSesiIni,
     loadingPublicQueue,
     servingItem,
     inNurseItem,
@@ -135,7 +137,7 @@ export function LiveQueueBoard({
               </div>
             </div>
 
-            {publicQueue.length > 0 && (
+            {(totalPasienSesiIni > 0 || publicQueue.length > 0) && (
               <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
                 <div className="bg-teal-950/50 border border-teal-700/60 rounded-lg px-2.5 py-2">
                   <p className="text-teal-200 font-medium">Meja Suster</p>
@@ -177,7 +179,7 @@ export function LiveQueueBoard({
         <div className="w-full flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-semibold text-emerald-100">
-              {CLINIC_NAME} · Pantauan Antrian Langsung
+              {clinicProfile.clinicName} · Pantauan Antrian Langsung
             </p>
             <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold text-white tracking-tight mt-0.5">
               {formattedDate}
@@ -312,21 +314,19 @@ export function LiveQueueBoard({
       </main>
 
       {/* Clean White Footer */}
-      <footer className="w-full bg-white border-t border-emerald-200 px-4 py-3 sm:px-8 lg:px-10 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs sm:text-sm text-slate-600">
+      <footer className="w-full bg-white border-t border-emerald-200 px-4 py-3 sm:px-8 lg:px-10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm text-slate-600">
         <p className="text-center sm:text-left">
-          {CLINIC_HOURS_LABEL} · {CLINIC_ADDRESS_FULL}
+          {clinicProfile.clinicHours} · {clinicProfile.clinicAddress}
         </p>
         {onNavigateHome && (
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigateHome();
-            }}
-            className="text-emerald-800 hover:text-emerald-950 font-semibold underline underline-offset-2 shrink-0"
+          <button
+            type="button"
+            onClick={onNavigateHome}
+            className="w-full sm:w-auto min-h-[44px] px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors shadow-xs shrink-0 whitespace-nowrap"
           >
-            Kembali ke Pendaftaran
-          </a>
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>Halaman Pendaftaran</span>
+          </button>
         )}
       </footer>
     </div>

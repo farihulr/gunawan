@@ -228,6 +228,13 @@
           "maxLength": 20,
           "description": "Optional BPJS / insurance card number."
         },
+        "satusehatIhsNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9\\-]{0,40}$",
+          "description": "Resolved SATUSEHAT Patient IHS number (sandbox or production)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -418,6 +425,24 @@
           "maxLength": 500,
           "description": "Assessment: Doctor diagnosis and clinical consultation note."
         },
+        "doctorName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Display name of the doctor who recorded the diagnosis."
+        },
+        "doctorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the diagnosing doctor."
+        },
+        "doctorSip": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "SIP (Surat Izin Praktik) number snapshot of the examining doctor."
+        },
         "medicalAction": {
           "type": "string",
           "minLength": 0,
@@ -460,6 +485,60 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when medicine was handed over and paid."
+        },
+        "satusehatStatus": {
+          "type": "string",
+          "enum": ["pending", "synced", "error"],
+          "description": "SATUSEHAT FHIR synchronization state."
+        },
+        "satusehatMode": {
+          "type": "string",
+          "enum": ["sandbox", "production"],
+          "description": "Environment mode used for SATUSEHAT sync."
+        },
+        "satusehatEncounterId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "SATUSEHAT Encounter resource ID."
+        },
+        "satusehatConditionId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "SATUSEHAT Condition (ICD-10) resource ID."
+        },
+        "satusehatIhsNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "SATUSEHAT Patient IHS Number snapshot used during sync."
+        },
+        "satusehatSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when visit was synced to SATUSEHAT."
+        },
+        "isLocked": {
+          "type": "boolean",
+          "description": "Whether the clinical record is permanently locked against further edits."
+        },
+        "lockedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the medical record was permanently locked."
+        },
+        "lockedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the staff member who locked the record."
+        },
+        "lockedByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Display name of the staff member who locked the record."
         },
         "createdAt": {
           "type": "string",
@@ -571,6 +650,108 @@
         "updatedAt"
       ]
     },
+    "QueueSummary": {
+      "title": "QueueSummary",
+      "description": "Single-document privacy-masked real-time queue summary per clinic session date for ultra-low-read public queue boards.",
+      "type": "object",
+      "properties": {
+        "sessionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "sedangDilayani": {
+          "type": "object",
+          "properties": {
+            "queueNumber": { "type": "integer" },
+            "maskedName": { "type": "string", "minLength": 0, "maxLength": 80 },
+            "roomLabel": { "type": "string", "minLength": 0, "maxLength": 40 }
+          },
+          "required": ["queueNumber", "maskedName", "roomLabel"]
+        },
+        "berikutnya": {
+          "type": "object",
+          "properties": {
+            "title": { "type": "string", "minLength": 0, "maxLength": 40 },
+            "queueNumber": { "type": "integer" },
+            "maskedName": { "type": "string", "minLength": 0, "maxLength": 80 },
+            "countLabel": { "type": "string", "minLength": 0, "maxLength": 40 }
+          },
+          "required": ["title", "queueNumber", "maskedName", "countLabel"]
+        },
+        "mejaSuster": {
+          "type": "object",
+          "properties": {
+            "queueNumber": { "type": "integer" },
+            "waitingCount": { "type": "integer" }
+          },
+          "required": ["queueNumber", "waitingCount"]
+        },
+        "ruangDokter": {
+          "type": "object",
+          "properties": {
+            "queueNumber": { "type": "integer" },
+            "readyCount": { "type": "integer" }
+          },
+          "required": ["queueNumber", "readyCount"]
+        },
+        "loketApotek": {
+          "type": "object",
+          "properties": {
+            "queueNumber": { "type": "integer" },
+            "readyCount": { "type": "integer" }
+          },
+          "required": ["queueNumber", "readyCount"]
+        },
+        "daftarRingkas": {
+          "type": "array",
+          "description": "Up to 15 privacy-masked active/recent queue items for public display.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "queueNumber": { "type": "integer" },
+              "maskedName": { "type": "string", "minLength": 2, "maxLength": 80 },
+              "maskedPhone": { "type": "string", "minLength": 5, "maxLength": 20 },
+              "gender": { "type": "string", "enum": ["Laki-laki", "Perempuan"] },
+              "village": { "type": "string" },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "waiting",
+                  "in_nurse",
+                  "ready_doctor",
+                  "serving",
+                  "ready_pharmacy",
+                  "in_pharmacy",
+                  "served",
+                  "skipped"
+                ]
+              }
+            },
+            "required": ["queueNumber", "maskedName", "maskedPhone", "gender", "village", "status"]
+          }
+        },
+        "totalPasienSesiIni": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionDate",
+        "sedangDilayani",
+        "berikutnya",
+        "mejaSuster",
+        "ruangDokter",
+        "loketApotek",
+        "daftarRingkas",
+        "totalPasienSesiIni",
+        "updatedAt"
+      ]
+    },
     "AdminUser": {
       "title": "AdminUser",
       "description": "Authorized clinic staff user document keyed by Firebase Auth UID.",
@@ -592,6 +773,12 @@
           "maxLength": 80,
           "description": "Optional friendly name of the staff member."
         },
+        "sipNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "Optional Surat Izin Praktik (SIP) number for doctors."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -600,9 +787,103 @@
       },
       "required": ["email", "role", "createdAt"]
     },
+    "MedicalAuditLog": {
+      "title": "MedicalAuditLog",
+      "description": "Immutable append-only audit trail recording every clinical change, lock, SATUSEHAT sync, and medical letter issuance.",
+      "type": "object",
+      "properties": {
+        "registrationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Related visit/registration ID (or patient phone for master profile updates)."
+        },
+        "patientPhone": {
+          "type": "string",
+          "pattern": "^[0-9]{9,15}$",
+          "minLength": 9,
+          "maxLength": 15,
+          "description": "Normalized patient phone number."
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Patient name snapshot at audit time."
+        },
+        "rmNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 12,
+          "description": "Optional Nomor RM snapshot."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "register",
+            "nurse_vitals",
+            "doctor_soap",
+            "pharmacy_dispense",
+            "status_change",
+            "lock_record",
+            "satusehat_sync",
+            "letter_print",
+            "emr_profile_update"
+          ],
+          "description": "Categorized clinical/administrative event."
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the staff member performing the action."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the acting staff member."
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["admin", "suster", "dokter", "apoteker"],
+          "description": "Staff role at the time of the action."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 300,
+          "description": "Human-readable audit description."
+        },
+        "changedFields": {
+          "type": "array",
+          "description": "List of modified fields.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the audit event."
+        }
+      },
+      "required": [
+        "registrationId",
+        "patientPhone",
+        "patientName",
+        "action",
+        "actorUid",
+        "actorName",
+        "actorRole",
+        "summary",
+        "changedFields",
+        "createdAt"
+      ]
+    },
     "ClinicScheduleSettings": {
       "title": "ClinicScheduleSettings",
-      "description": "Publicly readable non-PII clinic open days configuration managed by verified admins.",
+      "description": "Publicly readable non-PII clinic profile (name, address, hours) and open days configuration managed by verified admins.",
       "type": "object",
       "properties": {
         "openDays": {
@@ -612,10 +893,28 @@
             "type": "integer"
           }
         },
+        "clinicName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the clinic or practice shown on headers, letters, and queue display."
+        },
+        "clinicAddress": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Full address of the clinic shown on patient queue page and printed headers."
+        },
+        "clinicHours": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "description": "Clinic operating hours label (e.g. 06.00 – 21.00 WIB)."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when schedule settings were last updated."
+          "description": "Server timestamp when clinic settings were last updated."
         }
       },
       "required": ["openDays", "updatedAt"]
@@ -642,9 +941,17 @@
       "schema": { "$ref": "#/entities/PublicQueueItem" },
       "description": "Privacy-masked public queue display entries."
     },
+    "/queue_summary/{sessionDate}": {
+      "schema": { "$ref": "#/entities/QueueSummary" },
+      "description": "Single-document privacy-masked real-time queue summary per clinic session date."
+    },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Clinic admin and staff allowlist documents."
+    },
+    "/medicalAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/MedicalAuditLog" },
+      "description": "Immutable append-only clinical audit trail logs accessible only to verified clinic staff."
     },
     "/clinicSettings/{settingId}": {
       "schema": { "$ref": "#/entities/ClinicScheduleSettings" },

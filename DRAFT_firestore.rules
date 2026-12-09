@@ -178,6 +178,7 @@ service cloud.firestore {
           'chronicConditions',
           'insuranceType',
           'bpjsNumber',
+          'satusehatIhsNumber',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -194,6 +195,7 @@ service cloud.firestore {
         (!('chronicConditions' in data) || (data.chronicConditions is string && data.chronicConditions.size() <= 250)) &&
         (!('insuranceType' in data) || (data.insuranceType is string && data.insuranceType in ['Umum', 'BPJS Kesehatan', 'Asuransi Lain'])) &&
         (!('bpjsNumber' in data) || (data.bpjsNumber is string && data.bpjsNumber.size() <= 20)) &&
+        (!('satusehatIhsNumber' in data) || (data.satusehatIhsNumber is string && data.satusehatIhsNumber.size() <= 40 && data.satusehatIhsNumber.matches('^[A-Za-z0-9\\-]{0,40}$'))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -234,6 +236,9 @@ service cloud.firestore {
           'icd10Code',
           'icd10Name',
           'doctorDiagnosis',
+          'doctorName',
+          'doctorUid',
+          'doctorSip',
           'medicalAction',
           'prescription',
           'followUpNote',
@@ -242,6 +247,16 @@ service cloud.firestore {
           'paymentStatus',
           'pharmacyNote',
           'dispensedAt',
+          'satusehatStatus',
+          'satusehatMode',
+          'satusehatEncounterId',
+          'satusehatConditionId',
+          'satusehatIhsNumber',
+          'satusehatSyncedAt',
+          'isLocked',
+          'lockedAt',
+          'lockedByUid',
+          'lockedByName',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -269,6 +284,9 @@ service cloud.firestore {
         (!('icd10Code' in data) || (data.icd10Code is string && data.icd10Code.size() <= 15)) &&
         (!('icd10Name' in data) || (data.icd10Name is string && data.icd10Name.size() <= 150)) &&
         (!('doctorDiagnosis' in data) || (data.doctorDiagnosis is string && data.doctorDiagnosis.size() <= 500)) &&
+        (!('doctorName' in data) || (data.doctorName is string && data.doctorName.size() <= 80)) &&
+        (!('doctorUid' in data) || (data.doctorUid is string && data.doctorUid.size() <= 128)) &&
+        (!('doctorSip' in data) || (data.doctorSip is string && data.doctorSip.size() <= 60)) &&
         (!('medicalAction' in data) || (data.medicalAction is string && data.medicalAction.size() <= 300)) &&
         (!('prescription' in data) || (data.prescription is string && data.prescription.size() <= 600)) &&
         (!('followUpNote' in data) || (data.followUpNote is string && data.followUpNote.size() <= 400)) &&
@@ -277,6 +295,16 @@ service cloud.firestore {
         (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['unpaid', 'paid'])) &&
         (!('pharmacyNote' in data) || (data.pharmacyNote is string && data.pharmacyNote.size() <= 400)) &&
         (!('dispensedAt' in data) || data.dispensedAt is timestamp) &&
+        (!('satusehatStatus' in data) || (data.satusehatStatus is string && data.satusehatStatus in ['pending', 'synced', 'error'])) &&
+        (!('satusehatMode' in data) || (data.satusehatMode is string && data.satusehatMode in ['sandbox', 'production'])) &&
+        (!('satusehatEncounterId' in data) || (data.satusehatEncounterId is string && data.satusehatEncounterId.size() <= 64)) &&
+        (!('satusehatConditionId' in data) || (data.satusehatConditionId is string && data.satusehatConditionId.size() <= 64)) &&
+        (!('satusehatIhsNumber' in data) || (data.satusehatIhsNumber is string && data.satusehatIhsNumber.size() <= 40)) &&
+        (!('satusehatSyncedAt' in data) || data.satusehatSyncedAt is timestamp) &&
+        (!('isLocked' in data) || data.isLocked is bool) &&
+        (!('lockedAt' in data) || data.lockedAt is timestamp) &&
+        (!('lockedByUid' in data) || (data.lockedByUid is string && data.lockedByUid.size() <= 128)) &&
+        (!('lockedByName' in data) || (data.lockedByName is string && data.lockedByName.size() <= 80)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -320,12 +348,142 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidMaskedSummaryItem(item) {
+      return item is map &&
+        item.keys().hasAll(['queueNumber', 'maskedName', 'maskedPhone', 'gender', 'village', 'status']) &&
+        item.keys().hasOnly(['queueNumber', 'maskedName', 'maskedPhone', 'gender', 'village', 'status']) &&
+        item.queueNumber is int && item.queueNumber >= 1 && item.queueNumber <= 1000 &&
+        item.maskedName is string && item.maskedName.size() >= 2 && item.maskedName.size() <= 80 &&
+        item.maskedName.matches('^.*\\*+.*$') &&
+        item.maskedPhone is string && item.maskedPhone.size() >= 5 && item.maskedPhone.size() <= 20 &&
+        item.maskedPhone.matches('^[0-9]{3}\\*+[0-9]{2}$') &&
+        item.gender is string && item.gender.size() >= 8 && item.gender.size() <= 10 &&
+        item.village is string && item.village.size() >= 4 && item.village.size() <= 30 &&
+        item.status is string && item.status.size() >= 6 && item.status.size() <= 20;
+    }
+
+    function isValidMaskedSummaryList(items) {
+      return items is list && items.size() >= 0 && items.size() <= 15 &&
+        (items.size() < 1 || isValidMaskedSummaryItem(items[0])) &&
+        (items.size() < 2 || isValidMaskedSummaryItem(items[items.size() - 1]));
+    }
+
+    function isValidQueueSummarySchema(data) {
+      return data.keys().hasAll([
+          'sessionDate',
+          'sedangDilayani',
+          'berikutnya',
+          'mejaSuster',
+          'ruangDokter',
+          'loketApotek',
+          'daftarRingkas',
+          'totalPasienSesiIni',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionDate',
+          'sedangDilayani',
+          'berikutnya',
+          'mejaSuster',
+          'ruangDokter',
+          'loketApotek',
+          'daftarRingkas',
+          'totalPasienSesiIni',
+          'updatedAt'
+        ]) &&
+        isValidDateId(data.sessionDate) &&
+        data.sedangDilayani is map &&
+        data.sedangDilayani.keys().hasAll(['queueNumber', 'maskedName', 'roomLabel']) &&
+        data.sedangDilayani.keys().hasOnly(['queueNumber', 'maskedName', 'roomLabel']) &&
+        data.sedangDilayani.queueNumber is int && data.sedangDilayani.queueNumber >= 0 && data.sedangDilayani.queueNumber <= 1000 &&
+        data.sedangDilayani.maskedName is string && data.sedangDilayani.maskedName.size() <= 80 &&
+        (data.sedangDilayani.maskedName == '' || data.sedangDilayani.maskedName.matches('^.*\\*+.*$')) &&
+        data.sedangDilayani.roomLabel is string && data.sedangDilayani.roomLabel.size() <= 40 &&
+        data.berikutnya is map &&
+        data.berikutnya.keys().hasAll(['title', 'queueNumber', 'maskedName', 'countLabel']) &&
+        data.berikutnya.keys().hasOnly(['title', 'queueNumber', 'maskedName', 'countLabel']) &&
+        data.berikutnya.title is string && data.berikutnya.title.size() <= 40 &&
+        data.berikutnya.queueNumber is int && data.berikutnya.queueNumber >= 0 && data.berikutnya.queueNumber <= 1000 &&
+        data.berikutnya.maskedName is string && data.berikutnya.maskedName.size() <= 80 &&
+        (data.berikutnya.maskedName == '' || data.berikutnya.maskedName.matches('^.*\\*+.*$')) &&
+        data.berikutnya.countLabel is string && data.berikutnya.countLabel.size() <= 40 &&
+        data.mejaSuster is map &&
+        data.mejaSuster.keys().hasAll(['queueNumber', 'waitingCount']) &&
+        data.mejaSuster.keys().hasOnly(['queueNumber', 'waitingCount']) &&
+        data.mejaSuster.queueNumber is int && data.mejaSuster.queueNumber >= 0 && data.mejaSuster.queueNumber <= 1000 &&
+        data.mejaSuster.waitingCount is int && data.mejaSuster.waitingCount >= 0 && data.mejaSuster.waitingCount <= 1000 &&
+        data.ruangDokter is map &&
+        data.ruangDokter.keys().hasAll(['queueNumber', 'readyCount']) &&
+        data.ruangDokter.keys().hasOnly(['queueNumber', 'readyCount']) &&
+        data.ruangDokter.queueNumber is int && data.ruangDokter.queueNumber >= 0 && data.ruangDokter.queueNumber <= 1000 &&
+        data.ruangDokter.readyCount is int && data.ruangDokter.readyCount >= 0 && data.ruangDokter.readyCount <= 1000 &&
+        data.loketApotek is map &&
+        data.loketApotek.keys().hasAll(['queueNumber', 'readyCount']) &&
+        data.loketApotek.keys().hasOnly(['queueNumber', 'readyCount']) &&
+        data.loketApotek.queueNumber is int && data.loketApotek.queueNumber >= 0 && data.loketApotek.queueNumber <= 1000 &&
+        data.loketApotek.readyCount is int && data.loketApotek.readyCount >= 0 && data.loketApotek.readyCount <= 1000 &&
+        isValidMaskedSummaryList(data.daftarRingkas) &&
+        data.totalPasienSesiIni is int && data.totalPasienSesiIni >= 0 && data.totalPasienSesiIni <= 1000 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidAdminSchema(data) {
       return data.keys().hasAll(['email', 'role', 'createdAt']) &&
-        data.keys().hasOnly(['email', 'role', 'displayName', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'displayName', 'sipNumber', 'createdAt']) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         data.role is string && data.role in ['admin', 'suster', 'dokter', 'apoteker'] &&
         (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+        (!('sipNumber' in data) || (data.sipNumber is string && data.sipNumber.size() <= 60)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLogSchema(data) {
+      return data.keys().hasAll([
+          'registrationId',
+          'patientPhone',
+          'patientName',
+          'action',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'summary',
+          'changedFields',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'registrationId',
+          'patientPhone',
+          'patientName',
+          'rmNumber',
+          'action',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'summary',
+          'changedFields',
+          'createdAt'
+        ]) &&
+        isValidId(data.registrationId) &&
+        isValidPhoneId(data.patientPhone) &&
+        data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 80 &&
+        (!('rmNumber' in data) || (data.rmNumber is string && data.rmNumber.size() <= 12)) &&
+        data.action is string && data.action in [
+          'register',
+          'nurse_vitals',
+          'doctor_soap',
+          'pharmacy_dispense',
+          'status_change',
+          'lock_record',
+          'satusehat_sync',
+          'letter_print',
+          'emr_profile_update'
+        ] &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.actorRole is string && data.actorRole in ['admin', 'suster', 'dokter', 'apoteker'] &&
+        data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 300 &&
+        data.changedFields is list && data.changedFields.size() <= 25 &&
+        (data.changedFields.size() == 0 || (data.changedFields[0] is string && data.changedFields[0].size() <= 40)) &&
         data.createdAt is timestamp;
     }
 
@@ -346,8 +504,11 @@ service cloud.firestore {
 
     function isValidClinicSettingsSchema(data) {
       return data.keys().hasAll(['openDays', 'updatedAt']) &&
-        data.keys().hasOnly(['openDays', 'updatedAt']) &&
+        data.keys().hasOnly(['openDays', 'clinicName', 'clinicAddress', 'clinicHours', 'updatedAt']) &&
         isValidOpenDaysList(data.openDays) &&
+        (!('clinicName' in data) || (data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 80)) &&
+        (!('clinicAddress' in data) || (data.clinicAddress is string && data.clinicAddress.size() >= 3 && data.clinicAddress.size() <= 160)) &&
+        (!('clinicHours' in data) || (data.clinicHours is string && data.clinicHours.size() >= 3 && data.clinicHours.size() <= 60)) &&
         data.updatedAt is timestamp;
     }
 
@@ -433,13 +594,16 @@ service cloud.firestore {
               'updatedAt'
             ]) &&
             (
-              isClinicalStaff() ||
-              !('lastSessionDate' in existing()) ||
-              !('lastRegisteredAt' in existing()) ||
-              existing().lastSessionDate != incoming().lastSessionDate ||
-              request.time >= existing().lastRegisteredAt + duration.value(2, 'h')
-            ) &&
-            existsAfter(/databases/$(database)/documents/registrations/$(incoming().lastSessionDate + '_' + string(incoming().lastQueueNumber)))
+              isClinicalStaff() || (
+                (
+                  !('lastSessionDate' in existing()) ||
+                  !('lastRegisteredAt' in existing()) ||
+                  existing().lastSessionDate != incoming().lastSessionDate ||
+                  request.time >= existing().lastRegisteredAt + duration.value(2, 'h')
+                ) &&
+                existsAfter(/databases/$(database)/documents/registrations/$(incoming().lastSessionDate + '_' + string(incoming().lastQueueNumber)))
+              )
+            )
           )
         );
 
@@ -477,6 +641,7 @@ service cloud.firestore {
           'chronicConditions',
           'insuranceType',
           'bpjsNumber',
+          'satusehatIhsNumber',
           'updatedAt'
         ]);
 
@@ -496,35 +661,45 @@ service cloud.firestore {
         registrationId == (incoming().sessionDate + '_' + string(incoming().queueNumber)) &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
-            !('anamnesis' in incoming()) &&
-            !('bloodPressure' in incoming()) &&
-            !('bodyTemperature' in incoming()) &&
-            !('bloodSugar' in incoming()) &&
-            !('heartRate' in incoming()) &&
-            !('respiratoryRate' in incoming()) &&
-            !('spo2' in incoming()) &&
-            !('weightKg' in incoming()) &&
-            !('heightCm' in incoming()) &&
-            !('examinationNote' in incoming()) &&
-            !('examinedAt' in incoming()) &&
-            !('icd10Code' in incoming()) &&
-            !('icd10Name' in incoming()) &&
-            !('doctorDiagnosis' in incoming()) &&
-            !('medicalAction' in incoming()) &&
-            !('prescription' in incoming()) &&
-            !('followUpNote' in incoming()) &&
-            !('doctorExaminedAt' in incoming()) &&
-            !('totalPayment' in incoming()) &&
-            !('paymentStatus' in incoming()) &&
-            !('pharmacyNote' in incoming()) &&
-            !('dispensedAt' in incoming()) &&
-            (!('rmNumber' in incoming()) || isClinicalStaff()) &&
             incoming().status == 'waiting' &&
-            incoming().createdAt == request.time &&
-            getAfter(/databases/$(database)/documents/clinicSessions/$(incoming().sessionDate)).data.lastQueueNumber == incoming().queueNumber &&
-            getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastRegisteredAt == request.time &&
-            getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastQueueNumber == incoming().queueNumber &&
-            existsAfter(/databases/$(database)/documents/publicQueue/$(registrationId))
+            incoming().createdAt == request.time && (
+              (
+                isClinicalStaff() &&
+                incoming().keys().hasOnly([
+                  'sessionDate',
+                  'queueNumber',
+                  'rmNumber',
+                  'phone',
+                  'patientName',
+                  'gender',
+                  'village',
+                  'complaint',
+                  'status',
+                  'ticketCode',
+                  'createdAt',
+                  'updatedAt'
+                ])
+              ) || (
+                incoming().keys().hasOnly([
+                  'sessionDate',
+                  'queueNumber',
+                  'phone',
+                  'patientName',
+                  'gender',
+                  'village',
+                  'complaint',
+                  'status',
+                  'ticketCode',
+                  'createdAt',
+                  'updatedAt'
+                ]) &&
+                getAfter(/databases/$(database)/documents/clinicSessions/$(incoming().sessionDate)).data.lastQueueNumber == incoming().queueNumber &&
+                getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastRegisteredAt == request.time &&
+                getAfter(/databases/$(database)/documents/patientProfiles/$(incoming().phone)).data.lastQueueNumber == incoming().queueNumber &&
+                existsAfter(/databases/$(database)/documents/publicQueue/$(registrationId)) &&
+                existsAfter(/databases/$(database)/documents/queue_summary/$(incoming().sessionDate))
+              )
+            )
           )
         );
 
@@ -536,90 +711,159 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (
-            isAdmin() &&
+            isClinicalStaff() &&
+            incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'status',
-              'rmNumber',
-              'anamnesis',
-              'bloodPressure',
-              'bodyTemperature',
-              'bloodSugar',
-              'heartRate',
-              'respiratoryRate',
-              'spo2',
-              'weightKg',
-              'heightCm',
-              'examinationNote',
-              'examinedAt',
-              'icd10Code',
-              'icd10Name',
-              'doctorDiagnosis',
-              'medicalAction',
-              'prescription',
-              'followUpNote',
-              'doctorExaminedAt',
-              'totalPayment',
-              'paymentStatus',
-              'pharmacyNote',
-              'dispensedAt',
+              'satusehatStatus',
+              'satusehatMode',
+              'satusehatEncounterId',
+              'satusehatConditionId',
+              'satusehatIhsNumber',
+              'satusehatSyncedAt',
               'updatedAt'
             ])
           ) || (
-            getStaffRole() == 'suster' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status',
-              'rmNumber',
-              'anamnesis',
-              'bloodPressure',
-              'bodyTemperature',
-              'bloodSugar',
-              'heartRate',
-              'respiratoryRate',
-              'spo2',
-              'weightKg',
-              'heightCm',
-              'examinationNote',
-              'examinedAt',
-              'updatedAt'
-            ]) &&
-            incoming().status in ['waiting', 'in_nurse', 'ready_doctor', 'serving', 'skipped']
-          ) || (
-            getStaffRole() == 'dokter' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status',
-              'rmNumber',
-              'anamnesis',
-              'bloodPressure',
-              'bodyTemperature',
-              'bloodSugar',
-              'heartRate',
-              'respiratoryRate',
-              'spo2',
-              'weightKg',
-              'heightCm',
-              'examinationNote',
-              'examinedAt',
-              'icd10Code',
-              'icd10Name',
-              'doctorDiagnosis',
-              'medicalAction',
-              'prescription',
-              'followUpNote',
-              'doctorExaminedAt',
-              'updatedAt'
-            ]) &&
-            incoming().status in ['ready_doctor', 'serving', 'ready_pharmacy', 'served', 'skipped']
-          ) || (
-            getStaffRole() == 'apoteker' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status',
-              'totalPayment',
-              'paymentStatus',
-              'pharmacyNote',
-              'dispensedAt',
-              'updatedAt'
-            ]) &&
-            incoming().status in ['ready_pharmacy', 'in_pharmacy', 'served', 'skipped']
+            (!('isLocked' in existing()) || existing().isLocked != true) &&
+            (
+              !('isLocked' in incoming()) ||
+              incoming().isLocked == false || (
+                incoming().isLocked == true &&
+                incoming().lockedAt == request.time &&
+                incoming().lockedByUid == request.auth.uid &&
+                incoming().lockedByName is string &&
+                incoming().lockedByName.size() >= 1 &&
+                incoming().lockedByName.size() <= 80
+              )
+            ) && (
+              (
+                isAdmin() &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status',
+                  'rmNumber',
+                  'anamnesis',
+                  'bloodPressure',
+                  'bodyTemperature',
+                  'bloodSugar',
+                  'heartRate',
+                  'respiratoryRate',
+                  'spo2',
+                  'weightKg',
+                  'heightCm',
+                  'examinationNote',
+                  'examinedAt',
+                  'icd10Code',
+                  'icd10Name',
+                  'doctorDiagnosis',
+                  'doctorName',
+                  'doctorUid',
+                  'doctorSip',
+                  'medicalAction',
+                  'prescription',
+                  'followUpNote',
+                  'doctorExaminedAt',
+                  'totalPayment',
+                  'paymentStatus',
+                  'pharmacyNote',
+                  'dispensedAt',
+                  'satusehatStatus',
+                  'satusehatMode',
+                  'satusehatEncounterId',
+                  'satusehatConditionId',
+                  'satusehatIhsNumber',
+                  'satusehatSyncedAt',
+                  'isLocked',
+                  'lockedAt',
+                  'lockedByUid',
+                  'lockedByName',
+                  'updatedAt'
+                ])
+              ) || (
+                getStaffRole() == 'suster' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status',
+                  'rmNumber',
+                  'anamnesis',
+                  'bloodPressure',
+                  'bodyTemperature',
+                  'bloodSugar',
+                  'heartRate',
+                  'respiratoryRate',
+                  'spo2',
+                  'weightKg',
+                  'heightCm',
+                  'examinationNote',
+                  'examinedAt',
+                  'updatedAt'
+                ]) &&
+                incoming().status in ['waiting', 'in_nurse', 'ready_doctor', 'serving', 'skipped']
+              ) || (
+                getStaffRole() == 'dokter' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status',
+                  'rmNumber',
+                  'anamnesis',
+                  'bloodPressure',
+                  'bodyTemperature',
+                  'bloodSugar',
+                  'heartRate',
+                  'respiratoryRate',
+                  'spo2',
+                  'weightKg',
+                  'heightCm',
+                  'examinationNote',
+                  'examinedAt',
+                  'icd10Code',
+                  'icd10Name',
+                  'doctorDiagnosis',
+                  'doctorName',
+                  'doctorUid',
+                  'doctorSip',
+                  'medicalAction',
+                  'prescription',
+                  'followUpNote',
+                  'doctorExaminedAt',
+                  'satusehatStatus',
+                  'satusehatMode',
+                  'satusehatEncounterId',
+                  'satusehatConditionId',
+                  'satusehatIhsNumber',
+                  'satusehatSyncedAt',
+                  'isLocked',
+                  'lockedAt',
+                  'lockedByUid',
+                  'lockedByName',
+                  'updatedAt'
+                ]) &&
+                incoming().status in ['ready_doctor', 'serving', 'ready_pharmacy', 'served', 'skipped']
+              ) || (
+                isClinicalStaff() &&
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'isLocked',
+                  'lockedAt',
+                  'lockedByUid',
+                  'lockedByName',
+                  'updatedAt'
+                ]) &&
+                incoming().isLocked == true
+              ) || (
+                getStaffRole() == 'apoteker' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status',
+                  'totalPayment',
+                  'paymentStatus',
+                  'pharmacyNote',
+                  'dispensedAt',
+                  'isLocked',
+                  'lockedAt',
+                  'lockedByUid',
+                  'lockedByName',
+                  'updatedAt'
+                ]) &&
+                incoming().status in ['ready_pharmacy', 'in_pharmacy', 'served', 'skipped'] &&
+                (!('isLocked' in incoming()) || incoming().isLocked == false || incoming().status == 'served')
+              )
+            )
           )
         );
 
@@ -629,7 +873,7 @@ service cloud.firestore {
     // --- Collection: publicQueue (Strictly Masked Public Queue List, Zero Raw PII) ---
     match /publicQueue/{registrationId} {
       allow get: if isValidId(registrationId);
-      allow list: if isStaff() || isValidDateId(resource.data.sessionDate);
+      allow list: if isStaff();
 
       allow create: if isValidId(registrationId) &&
         isValidPublicQueueSchema(incoming()) &&
@@ -650,13 +894,73 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(registrationId);
     }
 
+    // --- Collection: queue_summary (Single-Doc Masked Real-Time Public Queue Summary) ---
+    match /queue_summary/{sessionDate} {
+      allow get: if isValidDateId(sessionDate);
+      allow list: if isStaff();
+
+      allow create: if isValidDateId(sessionDate) &&
+        isValidQueueSummarySchema(incoming()) &&
+        incoming().sessionDate == sessionDate &&
+        incoming().updatedAt == request.time && (
+          isStaff() || (
+            incoming().sedangDilayani.queueNumber == 0 &&
+            incoming().mejaSuster.queueNumber == 0 &&
+            incoming().mejaSuster.waitingCount == 1 &&
+            incoming().ruangDokter.queueNumber == 0 &&
+            incoming().ruangDokter.readyCount == 0 &&
+            incoming().loketApotek.queueNumber == 0 &&
+            incoming().loketApotek.readyCount == 0 &&
+            incoming().daftarRingkas.size() == 1 &&
+            incoming().totalPasienSesiIni >= 1 &&
+            getAfter(/databases/$(database)/documents/clinicSessions/$(sessionDate)).data.lastQueueNumber >= 1 &&
+            existsAfter(/databases/$(database)/documents/registrations/$(sessionDate + '_' + string(getAfter(/databases/$(database)/documents/clinicSessions/$(sessionDate)).data.lastQueueNumber)))
+          )
+        );
+
+      allow update: if isValidDateId(sessionDate) &&
+        isValidQueueSummarySchema(incoming()) &&
+        incoming().sessionDate == existing().sessionDate &&
+        incoming().updatedAt == request.time && (
+          isStaff() || (
+            incoming().sedangDilayani == existing().sedangDilayani &&
+            incoming().ruangDokter == existing().ruangDokter &&
+            incoming().loketApotek == existing().loketApotek &&
+            incoming().mejaSuster.queueNumber == existing().mejaSuster.queueNumber &&
+            incoming().mejaSuster.waitingCount == existing().mejaSuster.waitingCount + 1 &&
+            incoming().totalPasienSesiIni >= existing().totalPasienSesiIni &&
+            getAfter(/databases/$(database)/documents/clinicSessions/$(sessionDate)).data.lastQueueNumber >= 1 &&
+            existsAfter(/databases/$(database)/documents/registrations/$(sessionDate + '_' + string(getAfter(/databases/$(database)/documents/clinicSessions/$(sessionDate)).data.lastQueueNumber)))
+          )
+        );
+
+      allow delete: if isAdmin() && isValidDateId(sessionDate);
+    }
+
     // --- Collection: admins (Clinic Staff RBAC Allowlist) ---
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isSignedIn() && (request.auth.uid == adminId || isAdmin());
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(adminId) && isValidAdminSchema(incoming()) && incoming().createdAt == request.time;
-      allow update: if isAdmin() && isValidId(adminId) && isValidAdminSchema(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'email']);
+      allow update: if isValidId(adminId) &&
+        isValidAdminSchema(incoming()) &&
+        incoming().createdAt == existing().createdAt && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'email', 'sipNumber'])) ||
+          (isStaff() && request.auth.uid == adminId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'sipNumber']))
+        );
       allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // --- Collection: medicalAuditLogs (Immutable Append-Only Clinical Audit Trail) ---
+    match /medicalAuditLogs/{logId} {
+      allow get: if isStaff() && isValidId(logId);
+      allow list: if isStaff();
+      allow create: if isStaff() &&
+        isValidId(logId) &&
+        isValidAuditLogSchema(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // --- Collection: clinicSettings (Open Days Configuration, Non-PII) ---

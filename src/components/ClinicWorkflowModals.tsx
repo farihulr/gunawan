@@ -4,8 +4,10 @@ import {
   AlertTriangle,
   Banknote,
   Check,
+  FileCheck2,
   FileText,
   History,
+  Lock,
   Pill,
   Printer,
   Save,
@@ -13,14 +15,15 @@ import {
   Stethoscope,
   X,
 } from 'lucide-react';
+import type { MedicalLetterType } from './MedicalLetterModal';
 import {
   calculateAgeYears,
   calculateBmi,
-  COMMON_ICD10_CODES,
+  ICD10_CATALOG,
+  ICD10_CATEGORIES,
 } from '../constants/emr';
 import {
-  CLINIC_ADDRESS_FULL,
-  CLINIC_NAME,
+  DEFAULT_CLINIC_PROFILE,
   formatDateTimeWib,
   formatQueueNumber,
   formatRupiah,
@@ -46,6 +49,7 @@ import {
   MAX_RESPIRATORY_RATE_LENGTH,
   MAX_SPO2_LENGTH,
   MAX_WEIGHT_KG_LENGTH,
+  type ClinicProfile,
   type PatientEmrProfile,
   type PatientRegistration,
   type RegistrationStatus,
@@ -92,6 +96,7 @@ export interface DoctorSavePayload {
   heightCm?: string;
   examinationNote?: string;
   includeVitals: boolean;
+  lockRecord?: boolean;
   allergies?: string;
   chronicConditions?: string;
 }
@@ -132,6 +137,9 @@ interface ClinicWorkflowModalsProps {
   canEditSelectedDateRow: (id: string) => boolean;
   statusLabels: Record<RegistrationStatus, string>;
   statusClasses: Record<RegistrationStatus, string>;
+  currentDoctorSip?: string;
+  clinicProfile?: ClinicProfile;
+  onOpenMedicalLetter?: (visit: PatientRegistration, type: MedicalLetterType) => void;
 }
 
 export function ClinicWorkflowModals({
@@ -155,6 +163,9 @@ export function ClinicWorkflowModals({
   canEditSelectedDateRow,
   statusLabels,
   statusClasses,
+  currentDoctorSip = '',
+  clinicProfile = DEFAULT_CLINIC_PROFILE,
+  onOpenMedicalLetter,
 }: ClinicWorkflowModalsProps) {
   // Subjective + Objective (Nurse / Vitals)
   const [anamnesis, setAnamnesis] = useState('');
@@ -175,6 +186,7 @@ export function ClinicWorkflowModals({
 
   // Assessment + Plan (Doctor)
   const [icd10Search, setIcd10Search] = useState('');
+  const [icd10Category, setIcd10Category] = useState<string>('Semua');
   const [icd10Code, setIcd10Code] = useState('');
   const [icd10Name, setIcd10Name] = useState('');
   const [showIcdPicker, setShowIcdPicker] = useState(false);
@@ -211,6 +223,7 @@ export function ClinicWorkflowModals({
     setIcd10Code(modalTarget.icd10Code || '');
     setIcd10Name(modalTarget.icd10Name || '');
     setIcd10Search('');
+    setIcd10Category('Semua');
     setShowIcdPicker(false);
     setDoctorDiagnosis(modalTarget.doctorDiagnosis || '');
     setMedicalAction(modalTarget.medicalAction || '');
@@ -229,14 +242,50 @@ export function ClinicWorkflowModals({
 
   const filteredIcd10 = useMemo(() => {
     const q = icd10Search.trim().toLowerCase();
-    if (!q) return COMMON_ICD10_CODES.slice(0, 12);
-    return COMMON_ICD10_CODES.filter(
-      (item) =>
-        item.code.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
-    ).slice(0, 14);
-  }, [icd10Search]);
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const pool =
+      icd10Category === 'Semua'
+        ? ICD10_CATALOG
+        : ICD10_CATALOG.filter((item) => item.category === icd10Category);
+
+    if (tokens.length === 0) {
+      return {
+        items: pool.slice(0, 50),
+        total: pool.length,
+      };
+    }
+
+    const exactMatches: typeof pool[number][] = [];
+    const prefixMatches: typeof pool[number][] = [];
+    const generalMatches: typeof pool[number][] = [];
+
+    for (const item of pool) {
+      const codeLower = item.code.toLowerCase();
+      const nameLower = item.name.toLowerCase();
+      const categoryLower = item.category.toLowerCase();
+      const allMatch = tokens.every(
+        (token) =>
+          codeLower.includes(token) ||
+          nameLower.includes(token) ||
+          categoryLower.includes(token)
+      );
+      if (!allMatch) continue;
+
+      if (codeLower === q) {
+        exactMatches.push(item);
+      } else if (codeLower.startsWith(q) || nameLower.startsWith(q)) {
+        prefixMatches.push(item);
+      } else {
+        generalMatches.push(item);
+      }
+    }
+
+    const combined = [...exactMatches, ...prefixMatches, ...generalMatches];
+    return {
+      items: combined.slice(0, 50),
+      total: combined.length,
+    };
+  }, [icd10Search, icd10Category]);
 
   const liveBmi = useMemo(() => calculateBmi(weightKg, heightCm), [weightKg, heightCm]);
   const patientAge = calculateAgeYears(emrProfile?.birthDate);
@@ -270,6 +319,7 @@ export function ClinicWorkflowModals({
   const activeRmNumber = emrProfile?.rmNumber || modalTarget?.rmNumber || '';
   const hasAllergyAlert = Boolean(emrProfile?.allergies?.trim());
   const hasChronicAlert = Boolean(emrProfile?.chronicConditions?.trim());
+  const isTargetLocked = Boolean(modalTarget?.isLocked);
 
   const triggerPrint = (mode: 'pharmacy' | 'history') => {
     setPrintMode(mode);
@@ -314,11 +364,17 @@ export function ClinicWorkflowModals({
                   className="text-base sm:text-lg font-bold text-slate-900"
                 >
                   No. {formatQueueNumber(modalTarget.queueNumber)} · {modalTarget.patientName}
-                  {activeRmNumber ? (
+                    {activeRmNumber ? (
                     <span className="ml-2 font-mono text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-md align-middle">
                       {activeRmNumber}
                     </span>
                   ) : null}
+                  {isTargetLocked && (
+                    <span className="ml-2 font-sans text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-md align-middle inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" />
+                      Terkunci Permanen
+                    </span>
+                  )}
                 </h3>
                 <p className="text-xs text-slate-500">
                   Desa {modalTarget.village}
@@ -342,6 +398,11 @@ export function ClinicWorkflowModals({
                       · Cek dokter: {formatDateTimeWib(modalTarget.doctorExaminedAt)}
                     </span>
                   )}
+                  {(modalTarget.doctorSip || (modalStage === 'doctor' && currentDoctorSip)) && (
+                    <span className="font-mono text-slate-600">
+                      · SIP: {modalTarget.doctorSip || currentDoctorSip}
+                    </span>
+                  )}
                 </p>
               </div>
 
@@ -355,6 +416,21 @@ export function ClinicWorkflowModals({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {isTargetLocked && (
+              <div className="bg-amber-50 border border-amber-300 rounded-xl px-3.5 py-2.5 text-xs text-amber-950 flex items-start gap-2">
+                <Lock className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold">Rekam Medis Terkunci Permanen</p>
+                  <p className="leading-relaxed">
+                    Catatan pemeriksaan ini telah dikunci oleh{' '}
+                    <strong>{modalTarget.lockedByName || 'Petugas Klinik'}</strong>
+                    {modalTarget.lockedAt ? ` pada ${formatDateTimeWib(modalTarget.lockedAt)}` : ''} dan
+                    tidak dapat diubah lagi. Anda tetap dapat mencetak struk atau menerbitkan Surat Sakit/Rujukan.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* Clinical Safety Banner: Allergies & Chronic Conditions */}
             {(hasAllergyAlert || hasChronicAlert || modalStage === 'nurse' || modalStage === 'doctor') && (
@@ -389,7 +465,7 @@ export function ClinicWorkflowModals({
                       </p>
                     </div>
                   </div>
-                  {(modalStage === 'nurse' || modalStage === 'doctor') && (
+                  {!isTargetLocked && (modalStage === 'nurse' || modalStage === 'doctor') && (
                     <button
                       type="button"
                       onClick={() => setEditingAlerts((p) => !p)}
@@ -520,7 +596,7 @@ export function ClinicWorkflowModals({
 
             {/* STAGE 1: NURSE FORM (S + O) */}
             {modalStage === 'nurse' && (
-              <div className="space-y-4">
+              <fieldset disabled={isTargetLocked} className="space-y-4 disabled:opacity-80">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="exam-anamnesis" className="block text-xs font-semibold text-slate-700">
@@ -743,12 +819,12 @@ export function ClinicWorkflowModals({
                     className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white resize-none"
                   />
                 </div>
-              </div>
+              </fieldset>
             )}
 
             {/* STAGE 2: DOCTOR FORM (S+O Summary + A + P) */}
             {modalStage === 'doctor' && (
-              <div className="space-y-4">
+              <fieldset disabled={isTargetLocked} className="space-y-4 disabled:opacity-80">
                 <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-sky-900">
@@ -872,11 +948,11 @@ export function ClinicWorkflowModals({
                   )}
                 </div>
 
-                {/* Assessment: ICD-10 Picker + Diagnosis */}
+                {/* Assessment: ICD-10 Picker + Manual Diagnosis */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="block text-xs font-semibold text-slate-700">
-                      Kode Diagnosa ICD-10 (A)
+                      Kode Diagnosa ICD-10 (A) — <span className="font-normal text-slate-500">Bisa pilih dari katalog atau ketik manual</span>
                     </label>
                     <button
                       type="button"
@@ -884,7 +960,11 @@ export function ClinicWorkflowModals({
                       className="text-xs font-semibold text-teal-700 hover:underline inline-flex items-center gap-1"
                     >
                       <Search className="w-3.5 h-3.5" />
-                      <span>{showIcdPicker ? 'Tutup Daftar ICD-10' : 'Cari Kode ICD-10'}</span>
+                      <span>
+                        {showIcdPicker
+                          ? 'Tutup Daftar ICD-10'
+                          : `Cari Kode ICD-10 (${ICD10_CATALOG.length.toLocaleString('id-ID')} data)`}
+                      </span>
                     </button>
                   </div>
 
@@ -894,7 +974,7 @@ export function ClinicWorkflowModals({
                       maxLength={MAX_ICD10_CODE_LENGTH}
                       value={icd10Code}
                       onChange={(e) => setIcd10Code(e.target.value.toUpperCase())}
-                      placeholder="Kode (mis. J06.9)"
+                      placeholder="Kode manual / pilih (mis. J06.9)"
                       className="sm:col-span-4 min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
                     />
                     <input
@@ -902,33 +982,92 @@ export function ClinicWorkflowModals({
                       maxLength={MAX_ICD10_NAME_LENGTH}
                       value={icd10Name}
                       onChange={(e) => setIcd10Name(e.target.value)}
-                      placeholder="Nama penyakit ICD-10 (mis. ISPA Akut)"
+                      placeholder="Nama penyakit ICD-10 (ketik bebas / pilih dari katalog)"
                       className="sm:col-span-8 min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
                     />
                   </div>
 
                   {showIcdPicker && (
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
-                      <input
-                        type="search"
-                        value={icd10Search}
-                        onChange={(e) => setIcd10Search(e.target.value)}
-                        placeholder="Ketik kode atau nama penyakit (misal: I10, Hipertensi, Maag, Demam)..."
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                      />
-                      <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 bg-white border border-slate-200 rounded-lg">
-                        {filteredIcd10.length === 0 ? (
-                          <p className="p-2.5 text-xs text-slate-500">
-                            Tidak ditemukan. Anda tetap dapat mengetik kode ICD-10 secara manual di atas.
-                          </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="search"
+                          value={icd10Search}
+                          onChange={(e) => setIcd10Search(e.target.value)}
+                          placeholder="Cari kode / penyakit (misal: I10, DM tipe 2, demam, asma)..."
+                          className="sm:col-span-8 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        />
+                        <select
+                          aria-label="Filter kategori ICD-10"
+                          value={icd10Category}
+                          onChange={(e) => setIcd10Category(e.target.value)}
+                          className="sm:col-span-4 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        >
+                          <option value="Semua">Semua Kategori ({ICD10_CATEGORIES.length})</option>
+                          {ICD10_CATEGORIES.map((category) => (
+                            <option key={category} value={category}>
+                              {category}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+                        <span>
+                          Menampilkan {filteredIcd10.items.length} dari{' '}
+                          {filteredIcd10.total.toLocaleString('id-ID')} data ICD-10
+                        </span>
+                        {(icd10Search || icd10Category !== 'Semua') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIcd10Search('');
+                              setIcd10Category('Semua');
+                            }}
+                            className="text-teal-700 hover:underline font-medium"
+                          >
+                            Reset filter
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 bg-white border border-slate-200 rounded-lg">
+                        {filteredIcd10.items.length === 0 ? (
+                          <div className="p-3 space-y-2">
+                            <p className="text-xs text-slate-500">
+                              Tidak ditemukan di katalog. Dokter tetap bebas menulis kode &amp; diagnosa secara manual di kolom atas.
+                            </p>
+                            {icd10Search.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const raw = icd10Search.trim();
+                                  const looksLikeCode = /^[A-Za-z][0-9]{2}(\.[0-9A-Za-z]{1,4})?$/.test(raw);
+                                  if (looksLikeCode) {
+                                    setIcd10Code(raw.toUpperCase().slice(0, MAX_ICD10_CODE_LENGTH));
+                                  } else {
+                                    const trimmedName = raw.slice(0, MAX_ICD10_NAME_LENGTH);
+                                    setIcd10Name(trimmedName);
+                                    if (!doctorDiagnosis.trim()) {
+                                      setDoctorDiagnosis(trimmedName);
+                                    }
+                                  }
+                                  setShowIcdPicker(false);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 text-xs font-semibold hover:bg-teal-100"
+                              >
+                                Pakai &ldquo;{icd10Search.trim()}&rdquo; sebagai input manual
+                              </button>
+                            )}
+                          </div>
                         ) : (
-                          filteredIcd10.map((item) => (
+                          filteredIcd10.items.map((item) => (
                             <button
                               key={item.code}
                               type="button"
                               onClick={() => {
-                                setIcd10Code(item.code);
-                                setIcd10Name(item.name);
+                                setIcd10Code(item.code.slice(0, MAX_ICD10_CODE_LENGTH));
+                                setIcd10Name(item.name.slice(0, MAX_ICD10_NAME_LENGTH));
                                 if (!doctorDiagnosis.trim()) {
                                   setDoctorDiagnosis(item.name);
                                 }
@@ -1023,12 +1162,12 @@ export function ClinicWorkflowModals({
                     className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
                   />
                 </div>
-              </div>
+              </fieldset>
             )}
 
             {/* STAGE 3: PHARMACY FORM */}
             {modalStage === 'pharmacy' && (
-              <div className="space-y-4">
+              <fieldset disabled={isTargetLocked} className="space-y-4 disabled:opacity-80">
                 <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-teal-900">
@@ -1109,7 +1248,7 @@ export function ClinicWorkflowModals({
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white resize-none"
                   />
                 </div>
-              </div>
+              </fieldset>
             )}
 
             {modalFeedback && (
@@ -1125,48 +1264,44 @@ export function ClinicWorkflowModals({
             )}
 
             {/* Modal Footer Buttons */}
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={modalBusy}
-                onClick={onCloseModal}
-                className="min-h-[44px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition-colors"
-              >
-                Tutup
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenMedicalLetter && (modalStage === 'doctor' || activeRole === 'dokter' || activeRole === 'admin') && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={modalBusy}
+                      onClick={() => onOpenMedicalLetter(modalTarget, 'sick')}
+                      className="min-h-[40px] px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <FileCheck2 className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Surat Sakit</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={modalBusy}
+                      onClick={() => onOpenMedicalLetter(modalTarget, 'referral')}
+                      className="min-h-[40px] px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-indigo-700" />
+                      <span>Surat Rujukan</span>
+                    </button>
+                  </>
+                )}
+              </div>
 
-              {modalStage === 'nurse' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={modalBusy}
-                    onClick={() =>
-                      void onSaveNurse(
-                        modalTarget,
-                        {
-                          anamnesis,
-                          bloodPressure: bp,
-                          bodyTemperature: temp,
-                          bloodSugar: sugar,
-                          heartRate,
-                          respiratoryRate: respRate,
-                          spo2,
-                          weightKg,
-                          heightCm,
-                          examinationNote: nurseNote,
-                          ...(editingAlerts
-                            ? { allergies: allergiesDraft, chronicConditions: chronicDraft }
-                            : {}),
-                        },
-                        false
-                      )
-                    }
-                    className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{modalBusy ? 'Menyimpan...' : 'Simpan'}</span>
-                  </button>
-                  {(modalTarget.status === 'waiting' || modalTarget.status === 'in_nurse') && (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={modalBusy}
+                  onClick={onCloseModal}
+                  className="min-h-[44px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition-colors"
+                >
+                  Tutup
+                </button>
+
+                {!isTargetLocked && modalStage === 'nurse' && (
+                  <>
                     <button
                       type="button"
                       disabled={modalBusy}
@@ -1188,57 +1323,50 @@ export function ClinicWorkflowModals({
                               ? { allergies: allergiesDraft, chronicConditions: chronicDraft }
                               : {}),
                           },
-                          true
+                          false
                         )
                       }
-                      className="min-h-[44px] px-5 py-2 bg-indigo-700 hover:bg-indigo-800 disabled:bg-indigo-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                      className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
                     >
-                      <Check className="w-4 h-4" />
-                      <span>Simpan &amp; Antri ke Dokter</span>
+                      <Save className="w-4 h-4" />
+                      <span>{modalBusy ? 'Menyimpan...' : 'Simpan'}</span>
                     </button>
-                  )}
-                </>
-              )}
+                    {(modalTarget.status === 'waiting' || modalTarget.status === 'in_nurse') && (
+                      <button
+                        type="button"
+                        disabled={modalBusy}
+                        onClick={() =>
+                          void onSaveNurse(
+                            modalTarget,
+                            {
+                              anamnesis,
+                              bloodPressure: bp,
+                              bodyTemperature: temp,
+                              bloodSugar: sugar,
+                              heartRate,
+                              respiratoryRate: respRate,
+                              spo2,
+                              weightKg,
+                              heightCm,
+                              examinationNote: nurseNote,
+                              ...(editingAlerts
+                                ? { allergies: allergiesDraft, chronicConditions: chronicDraft }
+                                : {}),
+                            },
+                            true
+                          )
+                        }
+                        className="min-h-[44px] px-5 py-2 bg-indigo-700 hover:bg-indigo-800 disabled:bg-indigo-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Simpan &amp; Antri ke Dokter</span>
+                      </button>
+                    )}
+                  </>
+                )}
 
-              {modalStage === 'doctor' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={modalBusy}
-                    onClick={() =>
-                      void onSaveDoctor(
-                        modalTarget,
-                        {
-                          icd10Code,
-                          icd10Name,
-                          doctorDiagnosis,
-                          medicalAction,
-                          prescription,
-                          followUpNote,
-                          anamnesis,
-                          bloodPressure: bp,
-                          bodyTemperature: temp,
-                          bloodSugar: sugar,
-                          heartRate,
-                          respiratoryRate: respRate,
-                          spo2,
-                          weightKg,
-                          heightCm,
-                          examinationNote: nurseNote,
-                          includeVitals: editVitalsInDoctor,
-                          ...(editingAlerts
-                            ? { allergies: allergiesDraft, chronicConditions: chronicDraft }
-                            : {}),
-                        },
-                        false
-                      )
-                    }
-                    className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{modalBusy ? 'Menyimpan...' : 'Simpan'}</span>
-                  </button>
-                  {(modalTarget.status === 'ready_doctor' || modalTarget.status === 'serving') && (
+                {!isTargetLocked && modalStage === 'doctor' && (
+                  <>
                     <button
                       type="button"
                       disabled={modalBusy}
@@ -1263,41 +1391,101 @@ export function ClinicWorkflowModals({
                             heightCm,
                             examinationNote: nurseNote,
                             includeVitals: editVitalsInDoctor,
+                            lockRecord: false,
                             ...(editingAlerts
                               ? { allergies: allergiesDraft, chronicConditions: chronicDraft }
                               : {}),
                           },
-                          true
+                          false
                         )
                       }
-                      className="min-h-[44px] px-5 py-2 bg-violet-700 hover:bg-violet-800 disabled:bg-violet-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                      className="min-h-[44px] px-4 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
                     >
-                      <Check className="w-4 h-4" />
-                      <span>Simpan &amp; Kirim ke Apotek</span>
+                      <Save className="w-4 h-4" />
+                      <span>{modalBusy ? 'Menyimpan...' : 'Simpan'}</span>
                     </button>
-                  )}
-                </>
-              )}
+                    {(modalTarget.status === 'ready_doctor' || modalTarget.status === 'serving') && (
+                      <button
+                        type="button"
+                        disabled={modalBusy}
+                        onClick={() =>
+                          void onSaveDoctor(
+                            modalTarget,
+                            {
+                              icd10Code,
+                              icd10Name,
+                              doctorDiagnosis,
+                              medicalAction,
+                              prescription,
+                              followUpNote,
+                              anamnesis,
+                              bloodPressure: bp,
+                              bodyTemperature: temp,
+                              bloodSugar: sugar,
+                              heartRate,
+                              respiratoryRate: respRate,
+                              spo2,
+                              weightKg,
+                              heightCm,
+                              examinationNote: nurseNote,
+                              includeVitals: editVitalsInDoctor,
+                              lockRecord: false,
+                              ...(editingAlerts
+                                ? { allergies: allergiesDraft, chronicConditions: chronicDraft }
+                                : {}),
+                            },
+                            true
+                          )
+                        }
+                        className="min-h-[44px] px-4 py-2 bg-violet-700 hover:bg-violet-800 disabled:bg-violet-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Simpan &amp; Kirim ke Apotek</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={modalBusy}
+                      title="Simpan SOAP, tandai selesai, dan kunci permanen agar tidak bisa diubah lagi"
+                      onClick={() =>
+                        void onSaveDoctor(
+                          modalTarget,
+                          {
+                            icd10Code,
+                            icd10Name,
+                            doctorDiagnosis,
+                            medicalAction,
+                            prescription,
+                            followUpNote,
+                            anamnesis,
+                            bloodPressure: bp,
+                            bodyTemperature: temp,
+                            bloodSugar: sugar,
+                            heartRate,
+                            respiratoryRate: respRate,
+                            spo2,
+                            weightKg,
+                            heightCm,
+                            examinationNote: nurseNote,
+                            includeVitals: editVitalsInDoctor,
+                            lockRecord: true,
+                            ...(editingAlerts
+                              ? { allergies: allergiesDraft, chronicConditions: chronicDraft }
+                              : {}),
+                          },
+                          false
+                        )
+                      }
+                      className="min-h-[44px] px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:bg-amber-600/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>Simpan &amp; Kunci Permanen</span>
+                    </button>
+                  </>
+                )}
 
-              {modalStage === 'pharmacy' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={modalBusy}
-                    onClick={() =>
-                      void onSavePharmacy(
-                        modalTarget,
-                        { totalPayment: parsedPayment, pharmacyNote },
-                        false
-                      )
-                    }
-                    className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{modalBusy ? 'Menyimpan...' : 'Simpan'}</span>
-                  </button>
-                  {(modalTarget.status === 'ready_pharmacy' ||
-                    modalTarget.status === 'in_pharmacy') && (
+                {!isTargetLocked && modalStage === 'pharmacy' && (
+                  <>
                     <button
                       type="button"
                       disabled={modalBusy}
@@ -1305,17 +1493,35 @@ export function ClinicWorkflowModals({
                         void onSavePharmacy(
                           modalTarget,
                           { totalPayment: parsedPayment, pharmacyNote },
-                          true
+                          false
                         )
                       }
-                      className="min-h-[44px] px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                      className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-teal-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
                     >
-                      <Check className="w-4 h-4" />
-                      <span>Bayar Lunas &amp; Pulang</span>
+                      <Save className="w-4 h-4" />
+                      <span>{modalBusy ? 'Menyimpan...' : 'Simpan'}</span>
                     </button>
-                  )}
-                </>
-              )}
+                    {(modalTarget.status === 'ready_pharmacy' ||
+                      modalTarget.status === 'in_pharmacy') && (
+                      <button
+                        type="button"
+                        disabled={modalBusy}
+                        onClick={() =>
+                          void onSavePharmacy(
+                            modalTarget,
+                            { totalPayment: parsedPayment, pharmacyNote },
+                            true
+                          )
+                        }
+                        className="min-h-[44px] px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-700/60 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Bayar Lunas &amp; Pulang (Kunci RM)</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1324,8 +1530,8 @@ export function ClinicWorkflowModals({
             <div className="emr-print-sheet hidden print:block p-6 text-slate-900 bg-white">
               <div className="border-b-2 border-slate-900 pb-3 mb-4 flex justify-between items-start">
                 <div>
-                  <h1 className="text-lg font-bold">{CLINIC_NAME}</h1>
-                  <p className="text-xs">{CLINIC_ADDRESS_FULL}</p>
+                  <h1 className="text-lg font-bold">{clinicProfile.clinicName}</h1>
+                  <p className="text-xs">{clinicProfile.clinicAddress}</p>
                 </div>
                 <div className="text-right text-xs">
                   <p className="font-bold">STRUK &amp; ETIKET OBAT</p>
@@ -1351,6 +1557,12 @@ export function ClinicWorkflowModals({
                   <strong>Diagnosa:</strong>{' '}
                   {modalTarget.icd10Code ? `[${modalTarget.icd10Code}] ` : ''}
                   {modalTarget.doctorDiagnosis}
+                </p>
+              )}
+              {modalTarget.doctorName && (
+                <p className="text-xs mb-2">
+                  <strong>Dokter Pemeriksa:</strong> {modalTarget.doctorName}
+                  {modalTarget.doctorSip ? ` (SIP: ${modalTarget.doctorSip})` : ''}
                 </p>
               )}
               <div className="border border-slate-300 rounded p-3 mb-3 text-xs">
@@ -1437,8 +1649,8 @@ export function ClinicWorkflowModals({
             <div className="p-5 sm:p-6 pt-4 overflow-y-auto space-y-3 emr-print-sheet">
               <div className="hidden print:flex justify-between items-start border-b-2 border-slate-900 pb-3 mb-2">
                 <div>
-                  <h1 className="text-lg font-bold">{CLINIC_NAME}</h1>
-                  <p className="text-xs">{CLINIC_ADDRESS_FULL}</p>
+                  <h1 className="text-lg font-bold">{clinicProfile.clinicName}</h1>
+                  <p className="text-xs">{clinicProfile.clinicAddress}</p>
                   <p className="text-xs mt-1">
                     <strong>Pasien:</strong> {historyTargetPatient.patientName} · Desa{' '}
                     {historyTargetPatient.village}
@@ -1535,12 +1747,40 @@ export function ClinicWorkflowModals({
                                 Kunjungan Ini
                               </span>
                             )}
+                            {visit.isLocked && (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 inline-flex items-center gap-1">
+                                <Lock className="w-3 h-3" />
+                                Terkunci
+                              </span>
+                            )}
                           </div>
-                          <span
-                            className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${statusClasses[visit.status]}`}
-                          >
-                            {statusLabels[visit.status]}
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {onOpenMedicalLetter && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMedicalLetter(visit, 'sick')}
+                                  className="no-print text-[11px] font-semibold px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1"
+                                >
+                                  <FileCheck2 className="w-3 h-3 text-teal-700" />
+                                  Surat Sakit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMedicalLetter(visit, 'referral')}
+                                  className="no-print text-[11px] font-semibold px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1"
+                                >
+                                  <FileText className="w-3 h-3 text-indigo-700" />
+                                  Rujukan
+                                </button>
+                              </>
+                            )}
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${statusClasses[visit.status]}`}
+                            >
+                              {statusLabels[visit.status]}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1552,7 +1792,10 @@ export function ClinicWorkflowModals({
                           )}
                           {visit.doctorExaminedAt && (
                             <span className="text-teal-700 font-medium">
-                              Dokter: {formatDateTimeWib(visit.doctorExaminedAt)}
+                              Dokter:{' '}
+                              {visit.doctorName ? `${visit.doctorName} · ` : ''}
+                              {visit.doctorSip ? `SIP ${visit.doctorSip} · ` : ''}
+                              {formatDateTimeWib(visit.doctorExaminedAt)}
                             </span>
                           )}
                         </div>
@@ -1687,7 +1930,7 @@ export function ClinicWorkflowModals({
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 p-4 sm:px-6 border-t border-slate-100 shrink-0 no-print">
-              {canEditSelectedDateRow(historyTargetPatient.id) && (
+              {!historyTargetPatient.isLocked && canEditSelectedDateRow(historyTargetPatient.id) && (
                 <button
                   type="button"
                   onClick={() => {
