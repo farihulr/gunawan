@@ -1,8 +1,4 @@
 {
-  "firestore": {
-    "rules": "firestore.rules",
-    "indexes": "firestore.indexes.json"
-  },
   "hosting": {
     "public": "dist",
     "ignore": [
@@ -16,5 +12,10 @@
         "destination": "/index.html"
       }
     ]
+  },
+  "firestore": {
+    "database": "ai-studio-659b5a89-dabc-48a6-82aa-9510f735f02e",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
   }
 }
