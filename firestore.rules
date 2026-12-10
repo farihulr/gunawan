@@ -51,7 +51,7 @@ service cloud.firestore {
 
     function isOwnerEmail() {
       return isSignedIn() &&
-        request.auth.token.email in ['sufaah297@gmail.com', 'farihulrouf@gmail.com'] &&
+        request.auth.token.email == 'farihulrouf@gmail.com' &&
         request.auth.token.email_verified == true;
     }
 
@@ -281,6 +281,8 @@ service cloud.firestore {
           'examinedAt',
           'icd10Code',
           'icd10Name',
+          'icd10DisplayEn',
+          'secondaryDiagnoses',
           'doctorDiagnosis',
           'doctorName',
           'doctorUid',
@@ -330,9 +332,29 @@ service cloud.firestore {
         (!('examinedAt' in data) || data.examinedAt is timestamp);
     }
 
+    function isValidSecondaryDiagnosisItem(item) {
+      return item is map &&
+        item.keys().hasAll(['code', 'name']) &&
+        item.keys().hasOnly(['code', 'name', 'displayEn']) &&
+        item.code is string && item.code.size() >= 1 && item.code.size() <= 15 &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 150 &&
+        (!('displayEn' in item) || (item.displayEn is string && item.displayEn.size() <= 180));
+    }
+
+    function isValidSecondaryDiagnosesList(items) {
+      return items is list && items.size() >= 0 && items.size() <= 5 &&
+        (items.size() < 1 || isValidSecondaryDiagnosisItem(items[0])) &&
+        (items.size() < 2 || isValidSecondaryDiagnosisItem(items[1])) &&
+        (items.size() < 3 || isValidSecondaryDiagnosisItem(items[2])) &&
+        (items.size() < 4 || isValidSecondaryDiagnosisItem(items[3])) &&
+        (items.size() < 5 || isValidSecondaryDiagnosisItem(items[4]));
+    }
+
     function isValidDoctorFields(data) {
       return (!('icd10Code' in data) || (data.icd10Code is string && data.icd10Code.size() <= 15)) &&
         (!('icd10Name' in data) || (data.icd10Name is string && data.icd10Name.size() <= 150)) &&
+        (!('icd10DisplayEn' in data) || (data.icd10DisplayEn is string && data.icd10DisplayEn.size() <= 180)) &&
+        (!('secondaryDiagnoses' in data) || isValidSecondaryDiagnosesList(data.secondaryDiagnoses)) &&
         (!('doctorDiagnosis' in data) || (data.doctorDiagnosis is string && data.doctorDiagnosis.size() <= 500)) &&
         (!('doctorName' in data) || (data.doctorName is string && data.doctorName.size() <= 80)) &&
         (!('doctorUid' in data) || (data.doctorUid is string && data.doctorUid.size() <= 128)) &&
@@ -774,6 +796,8 @@ service cloud.firestore {
               'examinedAt',
               'icd10Code',
               'icd10Name',
+              'icd10DisplayEn',
+              'secondaryDiagnoses',
               'doctorDiagnosis',
               'doctorName',
               'doctorUid',
@@ -800,7 +824,7 @@ service cloud.firestore {
             ]) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['rmNumber']) || isValidRmOptional(incoming())) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['examinedAt', 'anamnesis', 'bloodPressure', 'bodyTemperature', 'bloodSugar', 'heartRate', 'respiratoryRate', 'spo2', 'weightKg', 'heightCm', 'examinationNote']) || isValidNurseFields(incoming())) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['doctorExaminedAt', 'icd10Code', 'icd10Name', 'doctorDiagnosis', 'doctorName', 'doctorUid', 'doctorSip', 'medicalAction', 'prescription', 'followUpNote']) || isValidDoctorFields(incoming())) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['doctorExaminedAt', 'icd10Code', 'icd10Name', 'icd10DisplayEn', 'secondaryDiagnoses', 'doctorDiagnosis', 'doctorName', 'doctorUid', 'doctorSip', 'medicalAction', 'prescription', 'followUpNote']) || isValidDoctorFields(incoming())) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['totalPayment', 'paymentStatus', 'pharmacyNote', 'dispensedAt']) || isValidPharmacyFields(incoming()))
           ) || (
             getStaffRole() == 'suster' &&
@@ -841,6 +865,8 @@ service cloud.firestore {
               'examinedAt',
               'icd10Code',
               'icd10Name',
+              'icd10DisplayEn',
+              'secondaryDiagnoses',
               'doctorDiagnosis',
               'doctorName',
               'doctorUid',

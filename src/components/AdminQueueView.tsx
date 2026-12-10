@@ -104,12 +104,14 @@ import {
   MAX_HEART_RATE_LENGTH,
   MAX_HEIGHT_CM_LENGTH,
   MAX_ICD10_CODE_LENGTH,
+  MAX_ICD10_DISPLAY_EN_LENGTH,
   MAX_ICD10_NAME_LENGTH,
   MAX_MEDICAL_ACTION_LENGTH,
   MAX_PHARMACY_NOTE_LENGTH,
   MAX_PRESCRIPTION_LENGTH,
   MAX_RESPIRATORY_RATE_LENGTH,
   MAX_RM_NUMBER_LENGTH,
+  MAX_SECONDARY_DIAGNOSES,
   MAX_SIP_NUMBER_LENGTH,
   MAX_SPO2_LENGTH,
   MAX_WEIGHT_KG_LENGTH,
@@ -124,6 +126,7 @@ import {
   type RegistrationStatus,
   type SatusehatMode,
   type SatusehatSyncStatus,
+  type SecondaryDiagnosisItem,
   type StaffRole,
 } from '../types/queue';
 import { writeAuditLog } from '../utils/auditTrail';
@@ -150,7 +153,7 @@ import { RekamMedisView } from './RekamMedisView';
 import { StaffAccountSection } from './StaffAccountSection';
 import { WalkInQueueModal } from './WalkInQueueModal';
 
-const OWNER_ADMIN_EMAILS = new Set(['sufaah297@gmail.com', 'farihulrouf@gmail.com']);
+const OWNER_ADMIN_EMAILS = new Set(['farihulrouf@gmail.com']);
 const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
 interface AdminQueueViewProps {
@@ -223,6 +226,20 @@ function mapRegistrationDoc(docSnap: {
     examinedAt: d.examinedAt?.toDate ? d.examinedAt.toDate() : null,
     icd10Code: d.icd10Code ? String(d.icd10Code) : '',
     icd10Name: d.icd10Name ? String(d.icd10Name) : '',
+    icd10DisplayEn: d.icd10DisplayEn ? String(d.icd10DisplayEn) : '',
+    secondaryDiagnoses: Array.isArray(d.secondaryDiagnoses)
+      ? d.secondaryDiagnoses
+          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+          .slice(0, MAX_SECONDARY_DIAGNOSES)
+          .map((item) => ({
+            code: String(item.code || '').trim().toUpperCase().slice(0, MAX_ICD10_CODE_LENGTH),
+            name: String(item.name || '').trim().slice(0, MAX_ICD10_NAME_LENGTH),
+            ...(item.displayEn
+              ? { displayEn: String(item.displayEn).trim().slice(0, MAX_ICD10_DISPLAY_EN_LENGTH) }
+              : {}),
+          }))
+          .filter((item) => item.code && item.name)
+      : [],
     doctorDiagnosis: d.doctorDiagnosis ? String(d.doctorDiagnosis) : '',
     doctorName: d.doctorName ? String(d.doctorName) : '',
     doctorUid: d.doctorUid ? String(d.doctorUid) : '',
@@ -1342,6 +1359,26 @@ export function AdminQueueView({
 
     const icd10Code = values.icd10Code.trim().toUpperCase().slice(0, MAX_ICD10_CODE_LENGTH);
     const icd10Name = values.icd10Name.trim().slice(0, MAX_ICD10_NAME_LENGTH);
+    const icd10DisplayEn = (values.icd10DisplayEn || '')
+      .trim()
+      .slice(0, MAX_ICD10_DISPLAY_EN_LENGTH);
+    const secondaryDiagnoses: SecondaryDiagnosisItem[] = Array.isArray(values.secondaryDiagnoses)
+      ? values.secondaryDiagnoses
+          .slice(0, MAX_SECONDARY_DIAGNOSES)
+          .map((item) => {
+            const code = (item.code || '').trim().toUpperCase().slice(0, MAX_ICD10_CODE_LENGTH);
+            const name = (item.name || '').trim().slice(0, MAX_ICD10_NAME_LENGTH);
+            const displayEn = (item.displayEn || '')
+              .trim()
+              .slice(0, MAX_ICD10_DISPLAY_EN_LENGTH);
+            return {
+              code,
+              name,
+              ...(displayEn ? { displayEn } : {}),
+            };
+          })
+          .filter((item) => item.code && item.name)
+      : [];
     const diagnosis = values.doctorDiagnosis.trim().slice(0, MAX_DOCTOR_DIAGNOSIS_LENGTH);
     const medicalAction = values.medicalAction.trim().slice(0, MAX_MEDICAL_ACTION_LENGTH);
     const rx = values.prescription.trim().slice(0, MAX_PRESCRIPTION_LENGTH);
@@ -1386,6 +1423,8 @@ export function AdminQueueView({
         ...(resolvedRm ? { rmNumber: resolvedRm } : {}),
         icd10Code,
         icd10Name,
+        icd10DisplayEn,
+        secondaryDiagnoses,
         doctorDiagnosis: diagnosis,
         doctorName: resolvedDoctorName,
         doctorUid: user?.uid || '',
