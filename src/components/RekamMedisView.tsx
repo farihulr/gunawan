@@ -839,6 +839,7 @@ export function RekamMedisView({
 
     setSyncingVisitId(visit.id);
     setSatusehatFeedback(null);
+    let activeUpdatePath = `registrations/${visit.id}`;
     try {
       const result = await syncVisitToSatusehatSandbox(
         selectedPatient,
@@ -857,6 +858,7 @@ export function RekamMedisView({
       });
 
       if (!selectedPatient.satusehatIhsNumber?.trim()) {
+        activeUpdatePath = `patientEmrProfiles/${selectedPatient.phone}`;
         const emrRef = doc(db, 'patientEmrProfiles', selectedPatient.phone);
         await updateDoc(emrRef, {
           satusehatIhsNumber: result.ihsNumber,
@@ -915,7 +917,7 @@ export function RekamMedisView({
         handleFirestoreError(
           error,
           OperationType.UPDATE,
-          `registrations/${visit.id}`
+          activeUpdatePath
         );
       } catch {
         // Logged
@@ -1057,8 +1059,7 @@ export function RekamMedisView({
       CLINIC_NAME;
 
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'registrations', visit.id), {
+      await updateDoc(doc(db, 'registrations', visit.id), {
         isLocked: true,
         lockedAt: serverTimestamp(),
         lockedByUid: currentStaffUid,
@@ -1067,7 +1068,7 @@ export function RekamMedisView({
       });
 
       if (currentStaffUid) {
-        addAuditLogToBatch(batch, {
+        void writeAuditLog({
           registrationId: visit.id,
           patientPhone: selectedPatient.phone,
           patientName: selectedPatient.patientName,
@@ -1080,8 +1081,6 @@ export function RekamMedisView({
           changedFields: ['isLocked', 'lockedAt', 'lockedByUid', 'lockedByName'],
         });
       }
-
-      await batch.commit();
       const nowDate = new Date();
       setVisits((prev) =>
         prev.map((row) =>

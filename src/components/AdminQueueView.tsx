@@ -16,6 +16,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -125,7 +126,7 @@ import {
   type SatusehatSyncStatus,
   type StaffRole,
 } from '../types/queue';
-import { addAuditLogToBatch } from '../utils/auditTrail';
+import { writeAuditLog } from '../utils/auditTrail';
 import {
   fetchEmrProfilesByPhones,
   fetchNextRmNumberFromServer,
@@ -927,26 +928,15 @@ export function AdminQueueView({
     updatedAt: serverTimestamp(),
   });
 
-  const upsertSessionBatch = (
-    batch: ReturnType<typeof writeBatch>,
-    updatedRows: PatientRegistration[]
-  ) => {
+  const upsertSessionDoc = async (updatedRows: PatientRegistration[]) => {
     const agg = computeSessionAggregates(updatedRows);
     const sessionRef = doc(db, 'clinicSessions', selectedDate);
-    if (session) {
-      batch.update(sessionRef, { ...agg, updatedAt: serverTimestamp() });
-    } else {
-      batch.set(sessionRef, {
-        sessionDate: selectedDate,
-        ...agg,
-        isOpen: true,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    batch.set(
-      doc(db, 'queue_summary', selectedDate),
-      buildQueueSummaryPayloadFromRegistrations(selectedDate, updatedRows)
-    );
+    await setDoc(sessionRef, {
+      sessionDate: selectedDate,
+      ...agg,
+      isOpen: session ? session.isOpen : true,
+      updatedAt: serverTimestamp(),
+    });
   };
 
   const speakForStatus = (row: PatientRegistration, destination?: VoiceDestination) => {
@@ -992,9 +982,9 @@ export function AdminQueueView({
 
     setActionBusy(true);
     setActionMessage(null);
+    let activeOpType: OperationType = OperationType.UPDATE;
+    let activePath = `registrations/${target.id}`;
     try {
-      const batch = writeBatch(db);
-
       // Only Doktor/Admin can auto-move an existing 'serving' patient to 'ready_pharmacy' when calling another into doctor room
       const previousServing =
         nextStatus === 'serving' && (staffRole === 'admin' || staffRole === 'dokter')
@@ -1012,29 +1002,48 @@ export function AdminQueueView({
       });
 
       if (previousServing) {
-        const prevBatch = writeBatch(db);
-        prevBatch.update(doc(db, 'registrations', previousServing.id), {
+        activeOpType = OperationType.UPDATE;
+        activePath = `registrations/${previousServing.id}`;
+        await updateDoc(doc(db, 'registrations', previousServing.id), {
           status: 'ready_pharmacy',
           updatedAt: serverTimestamp(),
         });
-        prevBatch.set(
+
+        activeOpType = OperationType.WRITE;
+        activePath = `publicQueue/${previousServing.id}`;
+        await setDoc(
           doc(db, 'publicQueue', previousServing.id),
           buildPublicQueuePayload(previousServing, 'ready_pharmacy')
         );
-        await prevBatch.commit();
       }
 
-      batch.update(doc(db, 'registrations', target.id), {
+      activeOpType = OperationType.UPDATE;
+      activePath = `registrations/${target.id}`;
+      await updateDoc(doc(db, 'registrations', target.id), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
       });
-      batch.set(
+
+      activeOpType = OperationType.WRITE;
+      activePath = `publicQueue/${target.id}`;
+      await setDoc(
         doc(db, 'publicQueue', target.id),
         buildPublicQueuePayload(target, nextStatus)
       );
 
+      activeOpType = OperationType.WRITE;
+      activePath = `clinicSessions/${selectedDate}`;
+      await upsertSessionDoc(updatedRows);
+
+      activeOpType = OperationType.WRITE;
+      activePath = `queue_summary/${selectedDate}`;
+      await setDoc(
+        doc(db, 'queue_summary', selectedDate),
+        buildQueueSummaryPayloadFromRegistrations(selectedDate, updatedRows)
+      );
+
       if (user?.uid && target.phone) {
-        addAuditLogToBatch(batch, {
+        void writeAuditLog({
           registrationId: target.id,
           patientPhone: target.phone,
           patientName: target.patientName,
@@ -1047,9 +1056,6 @@ export function AdminQueueView({
           changedFields: ['status'],
         });
       }
-
-      upsertSessionBatch(batch, updatedRows);
-      await batch.commit();
 
       if (options?.openStageAfter) {
         openModalForStage(target, options.openStageAfter);
@@ -1084,7 +1090,7 @@ export function AdminQueueView({
         );
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `registrations/${target.id}`);
+      handleFirestoreError(error, activeOpType, activePath);
     } finally {
       setActionBusy(false);
     }
@@ -1092,7 +1098,6 @@ export function AdminQueueView({
 
   // Helper to ensure RM number & sync allergies/chronic alerts to patientEmrProfiles
   const syncEmrDuringClinicalSave = async (
-    batch: ReturnType<typeof writeBatch>,
     target: PatientRegistration,
     allergiesValue?: string,
     chronicValue?: string
@@ -1131,7 +1136,7 @@ export function AdminQueueView({
         : existingEmr?.chronicConditions || '';
 
     if (!existingEmr) {
-      batch.set(emrRef, {
+      await setDoc(emrRef, {
         phone: target.phone,
         rmNumber: resolvedRm,
         patientName: target.patientName,
@@ -1163,7 +1168,7 @@ export function AdminQueueView({
     }
 
     if (hasAlertChanges) {
-      batch.update(emrRef, {
+      await updateDoc(emrRef, {
         ...(allergiesValue !== undefined ? { allergies: nextAllergies } : {}),
         ...(chronicValue !== undefined ? { chronicConditions: nextChronic } : {}),
         updatedAt: serverTimestamp(),
@@ -1210,17 +1215,25 @@ export function AdminQueueView({
     setModalBusy(true);
     setModalFeedback(null);
     setActionMessage(null);
+    let activeOpType: OperationType = OperationType.UPDATE;
+    let activePath = `registrations/${target.id}`;
     try {
-      const batch = writeBatch(db);
       const nextStatus: RegistrationStatus = advanceToReadyDoctor ? 'ready_doctor' : target.status;
+
+      activeOpType = OperationType.WRITE;
+      activePath = target.phone ? `patientEmrProfiles/${target.phone}` : `registrations/${target.id}`;
       const { resolvedRm, updatedProfile } = await syncEmrDuringClinicalSave(
-        batch,
         target,
         values.allergies,
         values.chronicConditions
       );
+      if (updatedProfile) {
+        upsertCachedEmrProfile(updatedProfile);
+      }
 
-      batch.update(doc(db, 'registrations', target.id), {
+      activeOpType = OperationType.UPDATE;
+      activePath = `registrations/${target.id}`;
+      await updateDoc(doc(db, 'registrations', target.id), {
         ...(advanceToReadyDoctor ? { status: 'ready_doctor' } : {}),
         ...(resolvedRm ? { rmNumber: resolvedRm } : {}),
         anamnesis,
@@ -1237,15 +1250,28 @@ export function AdminQueueView({
         updatedAt: serverTimestamp(),
       });
 
+      const updatedRows = advanceToReadyDoctor
+        ? registrations.map((r) => (r.id === target.id ? { ...r, status: nextStatus } : r))
+        : registrations;
+
       if (advanceToReadyDoctor) {
-        const updatedRows = registrations.map((r) =>
-          r.id === target.id ? { ...r, status: nextStatus } : r
-        );
-        batch.set(
+        activeOpType = OperationType.WRITE;
+        activePath = `publicQueue/${target.id}`;
+        await setDoc(
           doc(db, 'publicQueue', target.id),
           buildPublicQueuePayload(target, nextStatus)
         );
-        upsertSessionBatch(batch, updatedRows);
+
+        activeOpType = OperationType.WRITE;
+        activePath = `clinicSessions/${selectedDate}`;
+        await upsertSessionDoc(updatedRows);
+
+        activeOpType = OperationType.WRITE;
+        activePath = `queue_summary/${selectedDate}`;
+        await setDoc(
+          doc(db, 'queue_summary', selectedDate),
+          buildQueueSummaryPayloadFromRegistrations(selectedDate, updatedRows)
+        );
       }
 
       if (user?.uid && target.phone) {
@@ -1257,7 +1283,7 @@ export function AdminQueueView({
         ]
           .filter(Boolean)
           .join(', ');
-        addAuditLogToBatch(batch, {
+        void writeAuditLog({
           registrationId: target.id,
           patientPhone: target.phone,
           patientName: target.patientName,
@@ -1278,10 +1304,6 @@ export function AdminQueueView({
         });
       }
 
-      await batch.commit();
-      if (updatedProfile) {
-        upsertCachedEmrProfile(updatedProfile);
-      }
       if (target.phone) {
         void fetchPatientHistory(target.phone);
       }
@@ -1298,7 +1320,7 @@ export function AdminQueueView({
         });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `registrations/${target.id}`);
+      handleFirestoreError(error, activeOpType, activePath);
     } finally {
       setModalBusy(false);
     }
@@ -1328,8 +1350,9 @@ export function AdminQueueView({
     setModalBusy(true);
     setModalFeedback(null);
     setActionMessage(null);
+    let activeOpType: OperationType = OperationType.UPDATE;
+    let activePath = `registrations/${target.id}`;
     try {
-      const batch = writeBatch(db);
       const shouldLock = Boolean(values.lockRecord);
       const nextStatus: RegistrationStatus = advanceToPharmacy
         ? 'ready_pharmacy'
@@ -1337,12 +1360,16 @@ export function AdminQueueView({
           ? 'served'
           : target.status;
 
+      activeOpType = OperationType.WRITE;
+      activePath = target.phone ? `patientEmrProfiles/${target.phone}` : `registrations/${target.id}`;
       const { resolvedRm, updatedProfile } = await syncEmrDuringClinicalSave(
-        batch,
         target,
         values.allergies,
         values.chronicConditions
       );
+      if (updatedProfile) {
+        upsertCachedEmrProfile(updatedProfile);
+      }
 
       const resolvedDoctorName = (
         staffDisplayName ||
@@ -1391,24 +1418,40 @@ export function AdminQueueView({
         updateFields.examinedAt = serverTimestamp();
       }
 
-      batch.update(doc(db, 'registrations', target.id), updateFields);
+      activeOpType = OperationType.UPDATE;
+      activePath = `registrations/${target.id}`;
+      await updateDoc(doc(db, 'registrations', target.id), updateFields);
+
+      const updatedRows =
+        nextStatus !== target.status
+          ? registrations.map((r) => (r.id === target.id ? { ...r, status: nextStatus } : r))
+          : registrations;
 
       if (nextStatus !== target.status) {
-        const updatedRows = registrations.map((r) =>
-          r.id === target.id ? { ...r, status: nextStatus } : r
-        );
-        batch.set(
+        activeOpType = OperationType.WRITE;
+        activePath = `publicQueue/${target.id}`;
+        await setDoc(
           doc(db, 'publicQueue', target.id),
           buildPublicQueuePayload(target, nextStatus)
         );
-        upsertSessionBatch(batch, updatedRows);
+
+        activeOpType = OperationType.WRITE;
+        activePath = `clinicSessions/${selectedDate}`;
+        await upsertSessionDoc(updatedRows);
+
+        activeOpType = OperationType.WRITE;
+        activePath = `queue_summary/${selectedDate}`;
+        await setDoc(
+          doc(db, 'queue_summary', selectedDate),
+          buildQueueSummaryPayloadFromRegistrations(selectedDate, updatedRows)
+        );
       }
 
       if (user?.uid && target.phone) {
         const diagText = icd10Code
           ? `[${icd10Code}] ${diagnosis || icd10Name}`
           : diagnosis || icd10Name || 'SOAP Dokter';
-        addAuditLogToBatch(batch, {
+        void writeAuditLog({
           registrationId: target.id,
           patientPhone: target.phone,
           patientName: target.patientName,
@@ -1430,10 +1473,6 @@ export function AdminQueueView({
         });
       }
 
-      await batch.commit();
-      if (updatedProfile) {
-        upsertCachedEmrProfile(updatedProfile);
-      }
       if (target.phone) {
         void fetchPatientHistory(target.phone);
       }
@@ -1455,7 +1494,7 @@ export function AdminQueueView({
         });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `registrations/${target.id}`);
+      handleFirestoreError(error, activeOpType, activePath);
     } finally {
       setModalBusy(false);
     }
@@ -1484,8 +1523,9 @@ export function AdminQueueView({
     setModalBusy(true);
     setModalFeedback(null);
     setActionMessage(null);
+    let activeOpType: OperationType = OperationType.UPDATE;
+    let activePath = `registrations/${target.id}`;
     try {
-      const batch = writeBatch(db);
       const nextStatus: RegistrationStatus = markPaidAndServed ? 'served' : target.status;
       const resolvedStaffName = (
         staffDisplayName ||
@@ -1496,7 +1536,7 @@ export function AdminQueueView({
         .trim()
         .slice(0, MAX_DOCTOR_NAME_LENGTH);
 
-      batch.update(doc(db, 'registrations', target.id), {
+      await updateDoc(doc(db, 'registrations', target.id), {
         ...(markPaidAndServed ? { status: 'served' } : {}),
         totalPayment: safeAmount,
         paymentStatus: markPaidAndServed ? 'paid' : target.paymentStatus === 'paid' ? 'paid' : 'unpaid',
@@ -1513,19 +1553,32 @@ export function AdminQueueView({
         updatedAt: serverTimestamp(),
       });
 
+      const updatedRows = markPaidAndServed
+        ? registrations.map((r) => (r.id === target.id ? { ...r, status: nextStatus } : r))
+        : registrations;
+
       if (markPaidAndServed) {
-        const updatedRows = registrations.map((r) =>
-          r.id === target.id ? { ...r, status: nextStatus } : r
-        );
-        batch.set(
+        activeOpType = OperationType.WRITE;
+        activePath = `publicQueue/${target.id}`;
+        await setDoc(
           doc(db, 'publicQueue', target.id),
           buildPublicQueuePayload(target, nextStatus)
         );
-        upsertSessionBatch(batch, updatedRows);
+
+        activeOpType = OperationType.WRITE;
+        activePath = `clinicSessions/${selectedDate}`;
+        await upsertSessionDoc(updatedRows);
+
+        activeOpType = OperationType.WRITE;
+        activePath = `queue_summary/${selectedDate}`;
+        await setDoc(
+          doc(db, 'queue_summary', selectedDate),
+          buildQueueSummaryPayloadFromRegistrations(selectedDate, updatedRows)
+        );
       }
 
       if (user?.uid && target.phone) {
-        addAuditLogToBatch(batch, {
+        void writeAuditLog({
           registrationId: target.id,
           patientPhone: target.phone,
           patientName: target.patientName,
@@ -1544,7 +1597,6 @@ export function AdminQueueView({
         });
       }
 
-      await batch.commit();
       if (target.phone) {
         void fetchPatientHistory(target.phone);
       }
@@ -1561,7 +1613,7 @@ export function AdminQueueView({
         });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `registrations/${target.id}`);
+      handleFirestoreError(error, activeOpType, activePath);
     } finally {
       setModalBusy(false);
     }
