@@ -41,6 +41,15 @@ export const MAX_CLINIC_NAME_LENGTH = 80;
 export const MAX_CLINIC_ADDRESS_LENGTH = 160;
 export const MAX_CLINIC_HOURS_LENGTH = 60;
 
+export const MAX_MEDICINE_CODE_LENGTH = 24;
+export const MAX_MEDICINE_NAME_LENGTH = 100;
+export const MAX_MEDICINE_GENERIC_LENGTH = 100;
+export const MAX_MEDICINE_CATEGORY_LENGTH = 50;
+export const MAX_MEDICINE_UNIT_LENGTH = 30;
+export const MAX_PRESCRIPTION_ITEMS = 8;
+export const MAX_DOSAGE_LENGTH = 120;
+export const MAX_STOCK_LOG_NOTE_LENGTH = 250;
+
 export type StaffRole = 'admin' | 'suster' | 'dokter' | 'apoteker';
 export type PatientGender = 'Laki-laki' | 'Perempuan';
 export type BloodType = '-' | 'A' | 'B' | 'AB' | 'O';
@@ -129,6 +138,62 @@ export interface SecondaryDiagnosisItem {
   displayEn?: string;
 }
 
+export type MedicineUnit =
+  | 'Tablet'
+  | 'Kapsul'
+  | 'Sirup / Botol'
+  | 'Strip'
+  | 'Tube / Salep'
+  | 'Sachet'
+  | 'Ampul / Vial'
+  | 'Tetes / Botol';
+
+export interface MedicineItem {
+  id: string;
+  code: string;
+  name: string;
+  genericName?: string;
+  category: string;
+  unit: MedicineUnit;
+  stock: number;
+  minStock: number;
+  sellPrice: number;
+  expiryDate?: string;
+  isActive: boolean;
+  createdAt: Date | null;
+  updatedAt: Date | null;
+}
+
+export type MedicineStockAction = 'in' | 'out_dispense' | 'adjustment' | 'opname';
+
+export interface MedicineStockLog {
+  id: string;
+  medicineId: string;
+  medicineName: string;
+  unit: MedicineUnit;
+  action: MedicineStockAction;
+  qtyDelta: number;
+  stockBefore: number;
+  stockAfter: number;
+  note: string;
+  registrationId?: string;
+  patientName?: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: StaffRole;
+  createdAt: Date | null;
+}
+
+export interface PrescriptionLineItem {
+  medicineId?: string;
+  medicineName: string;
+  unit: string;
+  qty: number;
+  dosage: string;
+  unitPrice: number;
+  subtotal: number;
+}
+
 export interface PatientRegistration {
   id: string;
   sessionDate: string;
@@ -162,11 +227,14 @@ export interface PatientRegistration {
   doctorSip?: string;
   medicalAction?: string;
   prescription?: string;
+  prescriptionItems?: PrescriptionLineItem[];
   followUpNote?: string;
   doctorExaminedAt?: Date | null;
+  consultationFee?: number | null;
   totalPayment?: number | null;
   paymentStatus?: PaymentStatus;
   pharmacyNote?: string;
+  stockDeducted?: boolean;
   dispensedAt?: Date | null;
   satusehatStatus?: SatusehatSyncStatus;
   satusehatMode?: SatusehatMode;

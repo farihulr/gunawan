@@ -250,7 +250,7 @@ interface IncomingVisitContext {
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '120kb' }));
+app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/icd10/search', async (req: Request, res: Response) => {
   try {
@@ -450,110 +450,153 @@ app.post('/api/ai-diagnosis-analysis', async (req: Request, res: Response) => {
       doctorAdditionalQuestion: clinicalFocus || null,
     };
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Analisa riwayat rekam medis pasien berikut dan susun ringkasan pendukung keputusan klinis untuk dokter praktik umum:\n\n${JSON.stringify(promptPayload, null, 2)}`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction:
-          'Anda adalah asisten pendukung keputusan klinis (Clinical Decision Support) untuk dokter praktik umum di klinik Indonesia. Analisa secara objektif, ringkas, dan berbasis bukti berdasarkan riwayat keluhan, tanda vital serial, diagnosa ICD-10 terdahulu, resep obat, alergi obat, dan penyakit kronis pasien. Jangan pernah mengarang fakta klinis yang tidak ada pada data. Selalu perhatikan alergi pasien sebelum memberi catatan obat. Gunakan bahasa Indonesia medis yang profesional dan mudah dipindai dokter.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            clinicalSummary: {
-              type: Type.STRING,
-              description:
-                'Ringkasan pola klinis pasien (2-4 kalimat) yang menyoroti perkembangan keluhan utama, kronisitas, dan respon terapi antar kunjungan.',
-            },
-            vitalTrends: {
-              type: Type.ARRAY,
-              description:
-                'Observasi tren tanda vital dan gula darah dari kunjungan lama ke terbaru (maksimal 5 poin).',
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  parameter: {
-                    type: Type.STRING,
-                    description: 'Nama parameter seperti Tekanan Darah, Gula Darah Sewaktu, Suhu, SpO2, atau Berat Badan.',
-                  },
-                  observation: {
-                    type: Type.STRING,
-                    description: 'Perbandingan angka/tren singkat antar tanggal kunjungan.',
-                  },
-                  status: {
-                    type: Type.STRING,
-                    description: "Harus salah satu dari: 'normal', 'perlu_perhatian', atau 'waspada'.",
-                  },
-                },
-                required: ['parameter', 'observation', 'status'],
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        clinicalSummary: {
+          type: Type.STRING,
+          description:
+            'Ringkasan pola klinis pasien (2-4 kalimat) yang menyoroti perkembangan keluhan utama, kronisitas, dan respon terapi antar kunjungan.',
+        },
+        vitalTrends: {
+          type: Type.ARRAY,
+          description:
+            'Observasi tren tanda vital dan gula darah dari kunjungan lama ke terbaru (maksimal 5 poin).',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              parameter: {
+                type: Type.STRING,
+                description:
+                  'Nama parameter seperti Tekanan Darah, Gula Darah Sewaktu, Suhu, SpO2, atau Berat Badan.',
+              },
+              observation: {
+                type: Type.STRING,
+                description: 'Perbandingan angka/tren singkat antar tanggal kunjungan.',
+              },
+              status: {
+                type: Type.STRING,
+                description: "Harus salah satu dari: 'normal', 'perlu_perhatian', atau 'waspada'.",
               },
             },
-            differentialDiagnoses: {
-              type: Type.ARRAY,
-              description:
-                'Daftar 2 sampai 4 kandidat diagnosa atau diagnosa banding paling relevan beserta kode ICD-10 standar.',
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  icd10Code: {
-                    type: Type.STRING,
-                    description: 'Kode ICD-10 yang akurat, misalnya E11.9, I10, J06.9, K30.',
-                  },
-                  conditionName: {
-                    type: Type.STRING,
-                    description: 'Nama kondisi atau diagnosa dalam bahasa Indonesia/medis standar.',
-                  },
-                  likelihood: {
-                    type: Type.STRING,
-                    description: "Harus salah satu dari: 'Tinggi', 'Sedang', atau 'Pertimbangkan'.",
-                  },
-                  reasoning: {
-                    type: Type.STRING,
-                    description: 'Alasan klinis singkat merujuk pada gejala, TTV, atau riwayat kunjungan.',
-                  },
-                },
-                required: ['icd10Code', 'conditionName', 'likelihood', 'reasoning'],
-              },
-            },
-            drugSafetyAlerts: {
-              type: Type.ARRAY,
-              description:
-                'Peringatan keamanan obat/alergi/kontraindikasi (maksimal 4 poin). Jika tidak ada alergi/risiko khusus, tulis catatan keamanan standar.',
-              items: { type: Type.STRING },
-            },
-            recommendedWorkupAndPlan: {
-              type: Type.ARRAY,
-              description:
-                'Saran pemeriksaan fisik terfokus, cek penunjang (GDS/lab), evaluasi terapi, atau edukasi lanjutan (maksimal 5 poin).',
-              items: { type: Type.STRING },
-            },
-            redFlags: {
-              type: Type.ARRAY,
-              description:
-                'Tanda bahaya klinis yang perlu dipantau atau dievaluasi ulang pada kunjungan ini/berikutnya (maksimal 4 poin).',
-              items: { type: Type.STRING },
-            },
-            disclaimer: {
-              type: Type.STRING,
-              description:
-                'Pernyataan singkat bahwa analisa AI bersifat pendukung keputusan klinis dan keputusan akhir tetap berada pada dokter pemeriksa.',
-            },
+            required: ['parameter', 'observation', 'status'],
           },
-          required: [
-            'clinicalSummary',
-            'vitalTrends',
-            'differentialDiagnoses',
-            'drugSafetyAlerts',
-            'recommendedWorkupAndPlan',
-            'redFlags',
-            'disclaimer',
-          ],
+        },
+        differentialDiagnoses: {
+          type: Type.ARRAY,
+          description:
+            'Daftar 2 sampai 4 kandidat diagnosa atau diagnosa banding paling relevan beserta kode ICD-10 standar.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              icd10Code: {
+                type: Type.STRING,
+                description: 'Kode ICD-10 yang akurat, misalnya E11.9, I10, J06.9, K30.',
+              },
+              conditionName: {
+                type: Type.STRING,
+                description: 'Nama kondisi atau diagnosa dalam bahasa Indonesia/medis standar.',
+              },
+              likelihood: {
+                type: Type.STRING,
+                description: "Harus salah satu dari: 'Tinggi', 'Sedang', atau 'Pertimbangkan'.",
+              },
+              reasoning: {
+                type: Type.STRING,
+                description: 'Alasan klinis singkat merujuk pada gejala, TTV, atau riwayat kunjungan.',
+              },
+            },
+            required: ['icd10Code', 'conditionName', 'likelihood', 'reasoning'],
+          },
+        },
+        drugSafetyAlerts: {
+          type: Type.ARRAY,
+          description:
+            'Peringatan keamanan obat/alergi/kontraindikasi (maksimal 4 poin). Jika tidak ada alergi/risiko khusus, tulis catatan keamanan standar.',
+          items: { type: Type.STRING },
+        },
+        recommendedWorkupAndPlan: {
+          type: Type.ARRAY,
+          description:
+            'Saran pemeriksaan fisik terfokus, cek penunjang (GDS/lab), evaluasi terapi, atau edukasi lanjutan (maksimal 5 poin).',
+          items: { type: Type.STRING },
+        },
+        redFlags: {
+          type: Type.ARRAY,
+          description:
+            'Tanda bahaya klinis yang perlu dipantau atau dievaluasi ulang pada kunjungan ini/berikutnya (maksimal 4 poin).',
+          items: { type: Type.STRING },
+        },
+        disclaimer: {
+          type: Type.STRING,
+          description:
+            'Pernyataan singkat bahwa analisa AI bersifat pendukung keputusan klinis dan keputusan akhir tetap berada pada dokter pemeriksa.',
         },
       },
-    });
+      required: [
+        'clinicalSummary',
+        'vitalTrends',
+        'differentialDiagnoses',
+        'drugSafetyAlerts',
+        'recommendedWorkupAndPlan',
+        'redFlags',
+        'disclaimer',
+      ],
+    };
 
-    const rawText = (response.text || '').trim();
+    const systemInstruction =
+      'Anda adalah asisten pendukung keputusan klinis (Clinical Decision Support) untuk dokter praktik umum di klinik Indonesia. Analisa secara objektif, ringkas, dan berbasis bukti berdasarkan riwayat keluhan, tanda vital serial, diagnosa ICD-10 terdahulu, resep obat, alergi obat, dan penyakit kronis pasien. Jangan pernah mengarang fakta klinis yang tidak ada pada data. Selalu perhatikan alergi pasien sebelum memberi catatan obat. Gunakan bahasa Indonesia medis yang profesional dan mudah dipindai dokter.';
+
+    const contents = `Analisa riwayat rekam medis pasien berikut dan susun ringkasan pendukung keputusan klinis untuk dokter praktik umum:\n\n${JSON.stringify(promptPayload, null, 2)}`;
+
+    const attemptModels = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+    let responseText = '';
+    let lastModelErr: unknown = null;
+
+    for (let i = 0; i < attemptModels.length; i++) {
+      const model = attemptModels[i];
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            ...(model === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+        responseText = (response.text || '').trim();
+        if (responseText) {
+          lastModelErr = null;
+          break;
+        }
+      } catch (modelErr) {
+        lastModelErr = modelErr;
+        const errMsg = modelErr instanceof Error ? modelErr.message : String(modelErr);
+        const isTransient = /503|UNAVAILABLE|high demand|504|DEADLINE_EXCEEDED|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+          errMsg
+        );
+        if (!isTransient || i === attemptModels.length - 1) {
+          throw modelErr;
+        }
+        const delayMs = 900 * (i + 1) + Math.floor(Math.random() * 300);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+
+    if (lastModelErr) {
+      throw lastModelErr;
+    }
+
+    const rawText = responseText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
     if (!rawText) {
       res.status(502).json({
         error: 'Asisten AI tidak mengembalikan hasil analisa. Silakan coba ulangi.',
@@ -588,6 +631,13 @@ app.post('/api/ai-diagnosis-analysis', async (req: Request, res: Response) => {
   } catch (err) {
     console.error('AI diagnosis analysis error:', err);
     const msg = err instanceof Error ? err.message : String(err);
+    if (/503|UNAVAILABLE|high demand/i.test(msg)) {
+      res.status(503).json({
+        error:
+          'Server Gemini AI sedang mengalami lonjakan trafik sementara (503). Silakan tunggu beberapa detik lalu klik "Coba Lagi".',
+      });
+      return;
+    }
     if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
       res.status(429).json({
         error: 'Kuota permintaan AI sedang penuh. Coba beberapa saat lagi atau periksa kunci API di Settings > Secrets.',

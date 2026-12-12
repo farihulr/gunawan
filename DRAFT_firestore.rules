@@ -17,11 +17,11 @@ service cloud.firestore {
     }
 
     function isValidDateId(dateStr) {
-      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      return dateStr is string && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
 
     function isValidPhoneId(phone) {
-      return phone is string && phone.size() >= 9 && phone.size() <= 15 && phone.matches('^[0-9]{9,15}$');
+      return phone is string && phone.matches('^[0-9]{9,15}$');
     }
 
     function isValidGender(gender) {
@@ -75,6 +75,10 @@ service cloud.firestore {
 
     function isClinicalStaff() {
       return getStaffRole() in ['admin', 'suster', 'dokter'];
+    }
+
+    function isPharmacyStaff() {
+      return getStaffRole() in ['admin', 'apoteker'];
     }
 
     function isPancengVillage(village) {
@@ -243,7 +247,7 @@ service cloud.firestore {
 
     function isValidRmOptional(data) {
       return !('rmNumber' in data) ||
-        (data.rmNumber is string && data.rmNumber.size() <= 12 && data.rmNumber.matches('^(RM-[0-9]{4,8})?$'));
+        (data.rmNumber is string && data.rmNumber.matches('^(RM-[0-9]{4,8})?$'));
     }
 
     function isValidRegistrationCore(data) {
@@ -289,11 +293,14 @@ service cloud.firestore {
           'doctorSip',
           'medicalAction',
           'prescription',
+          'prescriptionItems',
           'followUpNote',
           'doctorExaminedAt',
+          'consultationFee',
           'totalPayment',
           'paymentStatus',
           'pharmacyNote',
+          'stockDeducted',
           'dispensedAt',
           'satusehatStatus',
           'satusehatMode',
@@ -344,10 +351,26 @@ service cloud.firestore {
     function isValidSecondaryDiagnosesList(items) {
       return items is list && items.size() >= 0 && items.size() <= 5 &&
         (items.size() < 1 || isValidSecondaryDiagnosisItem(items[0])) &&
-        (items.size() < 2 || isValidSecondaryDiagnosisItem(items[1])) &&
-        (items.size() < 3 || isValidSecondaryDiagnosisItem(items[2])) &&
-        (items.size() < 4 || isValidSecondaryDiagnosisItem(items[3])) &&
-        (items.size() < 5 || isValidSecondaryDiagnosisItem(items[4]));
+        (items.size() < 2 || isValidSecondaryDiagnosisItem(items[items.size() - 1]));
+    }
+
+    function isValidPrescriptionItem(item) {
+      return item is map &&
+        item.keys().hasAll(['medicineName', 'unit', 'qty', 'dosage', 'unitPrice', 'subtotal']) &&
+        item.keys().hasOnly(['medicineId', 'medicineName', 'unit', 'qty', 'dosage', 'unitPrice', 'subtotal']) &&
+        (!('medicineId' in item) || (item.medicineId is string && item.medicineId.size() <= 128)) &&
+        item.medicineName is string && item.medicineName.size() >= 1 && item.medicineName.size() <= 100 &&
+        item.unit is string && item.unit.size() >= 1 && item.unit.size() <= 30 &&
+        item.qty is int && item.qty >= 1 && item.qty <= 1000 &&
+        item.dosage is string && item.dosage.size() <= 120 &&
+        item.unitPrice is int && item.unitPrice >= 0 && item.unitPrice <= 100000000 &&
+        item.subtotal is int && item.subtotal >= 0 && item.subtotal <= 100000000;
+    }
+
+    function isValidPrescriptionItemsList(items) {
+      return items is list && items.size() >= 0 && items.size() <= 8 &&
+        (items.size() < 1 || isValidPrescriptionItem(items[0])) &&
+        (items.size() < 2 || isValidPrescriptionItem(items[items.size() - 1]));
     }
 
     function isValidDoctorFields(data) {
@@ -361,14 +384,18 @@ service cloud.firestore {
         (!('doctorSip' in data) || (data.doctorSip is string && data.doctorSip.size() <= 60)) &&
         (!('medicalAction' in data) || (data.medicalAction is string && data.medicalAction.size() <= 300)) &&
         (!('prescription' in data) || (data.prescription is string && data.prescription.size() <= 600)) &&
+        (!('prescriptionItems' in data) || isValidPrescriptionItemsList(data.prescriptionItems)) &&
         (!('followUpNote' in data) || (data.followUpNote is string && data.followUpNote.size() <= 400)) &&
         (!('doctorExaminedAt' in data) || data.doctorExaminedAt is timestamp);
     }
 
     function isValidPharmacyFields(data) {
-      return (!('totalPayment' in data) || ((data.totalPayment is int || data.totalPayment is float) && data.totalPayment >= 0 && data.totalPayment <= 100000000)) &&
+      return (!('prescriptionItems' in data) || isValidPrescriptionItemsList(data.prescriptionItems)) &&
+        (!('consultationFee' in data) || ((data.consultationFee is int || data.consultationFee is float) && data.consultationFee >= 0 && data.consultationFee <= 100000000)) &&
+        (!('totalPayment' in data) || ((data.totalPayment is int || data.totalPayment is float) && data.totalPayment >= 0 && data.totalPayment <= 100000000)) &&
         (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['unpaid', 'paid'])) &&
         (!('pharmacyNote' in data) || (data.pharmacyNote is string && data.pharmacyNote.size() <= 400)) &&
+        (!('stockDeducted' in data) || data.stockDeducted is bool) &&
         (!('dispensedAt' in data) || data.dispensedAt is timestamp);
     }
 
@@ -381,17 +408,8 @@ service cloud.firestore {
         (!('satusehatSyncedAt' in data) || data.satusehatSyncedAt is timestamp);
     }
 
-    function isValidRegistrationSchema(data) {
-      return isValidRegistrationCore(data) &&
-        isValidRmOptional(data) &&
-        (!('phone' in data) || isValidPhoneId(data.phone)) &&
-        (!('gender' in data) || isValidGender(data.gender)) &&
-        (!('ticketCode' in data) || data.ticketCode == '' || (data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 8 && data.ticketCode.matches('^[A-Z0-9]+$'))) &&
-        isValidNurseFields(data) &&
-        isValidDoctorFields(data) &&
-        isValidPharmacyFields(data) &&
-        isValidSatusehatFields(data) &&
-        (!('isLocked' in data) || data.isLocked is bool) &&
+    function isValidLockFields(data) {
+      return (!('isLocked' in data) || data.isLocked is bool) &&
         (!('lockedAt' in data) || data.lockedAt is timestamp) &&
         (!('lockedByUid' in data) || (data.lockedByUid is string && data.lockedByUid.size() <= 128)) &&
         (!('lockedByName' in data) || (data.lockedByName is string && data.lockedByName.size() <= 80));
@@ -804,11 +822,14 @@ service cloud.firestore {
               'doctorSip',
               'medicalAction',
               'prescription',
+              'prescriptionItems',
               'followUpNote',
               'doctorExaminedAt',
+              'consultationFee',
               'totalPayment',
               'paymentStatus',
               'pharmacyNote',
+              'stockDeducted',
               'dispensedAt',
               'satusehatStatus',
               'satusehatMode',
@@ -824,8 +845,8 @@ service cloud.firestore {
             ]) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['rmNumber']) || isValidRmOptional(incoming())) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['examinedAt', 'anamnesis', 'bloodPressure', 'bodyTemperature', 'bloodSugar', 'heartRate', 'respiratoryRate', 'spo2', 'weightKg', 'heightCm', 'examinationNote']) || isValidNurseFields(incoming())) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['doctorExaminedAt', 'icd10Code', 'icd10Name', 'icd10DisplayEn', 'secondaryDiagnoses', 'doctorDiagnosis', 'doctorName', 'doctorUid', 'doctorSip', 'medicalAction', 'prescription', 'followUpNote']) || isValidDoctorFields(incoming())) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['totalPayment', 'paymentStatus', 'pharmacyNote', 'dispensedAt']) || isValidPharmacyFields(incoming()))
+            (!incoming().diff(existing()).affectedKeys().hasAny(['doctorExaminedAt', 'icd10Code', 'icd10Name', 'icd10DisplayEn', 'secondaryDiagnoses', 'doctorDiagnosis', 'doctorName', 'doctorUid', 'doctorSip', 'medicalAction', 'prescription', 'prescriptionItems', 'followUpNote']) || isValidDoctorFields(incoming())) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['prescriptionItems', 'consultationFee', 'totalPayment', 'paymentStatus', 'pharmacyNote', 'stockDeducted', 'dispensedAt']) || isValidPharmacyFields(incoming()))
           ) || (
             getStaffRole() == 'suster' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -873,6 +894,7 @@ service cloud.firestore {
               'doctorSip',
               'medicalAction',
               'prescription',
+              'prescriptionItems',
               'followUpNote',
               'doctorExaminedAt',
               'satusehatStatus',
@@ -895,9 +917,12 @@ service cloud.firestore {
             getStaffRole() == 'apoteker' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status',
+              'prescriptionItems',
+              'consultationFee',
               'totalPayment',
               'paymentStatus',
               'pharmacyNote',
+              'stockDeducted',
               'dispensedAt',
               'isLocked',
               'lockedAt',
@@ -937,10 +962,18 @@ service cloud.firestore {
           )
         ) || (
           isAdmin() &&
-          isValidRegistrationSchema(incoming()) &&
+          isValidRegistrationCore(incoming()) &&
+          isValidRmOptional(incoming()) &&
           ('phone' in incoming()) &&
           isValidPhoneId(incoming().phone) &&
           ('gender' in incoming()) &&
+          isValidGender(incoming().gender) &&
+          (!('ticketCode' in incoming()) || incoming().ticketCode == '' || (incoming().ticketCode is string && incoming().ticketCode.matches('^[A-Z0-9]{4,8}$'))) &&
+          (!incoming().keys().hasAny(['anamnesis', 'bloodPressure', 'bodyTemperature', 'bloodSugar', 'heartRate', 'respiratoryRate', 'spo2', 'weightKg', 'heightCm', 'examinationNote', 'examinedAt']) || isValidNurseFields(incoming())) &&
+          (!incoming().keys().hasAny(['icd10Code', 'icd10Name', 'icd10DisplayEn', 'secondaryDiagnoses', 'doctorDiagnosis', 'doctorName', 'doctorUid', 'doctorSip', 'medicalAction', 'prescription', 'prescriptionItems', 'followUpNote', 'doctorExaminedAt']) || isValidDoctorFields(incoming())) &&
+          (!incoming().keys().hasAny(['prescriptionItems', 'consultationFee', 'totalPayment', 'paymentStatus', 'pharmacyNote', 'stockDeducted', 'dispensedAt']) || isValidPharmacyFields(incoming())) &&
+          (!incoming().keys().hasAny(['satusehatStatus', 'satusehatMode', 'satusehatEncounterId', 'satusehatConditionId', 'satusehatIhsNumber', 'satusehatSyncedAt']) || isValidSatusehatFields(incoming())) &&
+          (!incoming().keys().hasAny(['isLocked', 'lockedAt', 'lockedByUid', 'lockedByName']) || isValidLockFields(incoming())) &&
           registrationId == (incoming().sessionDate + '_' + string(incoming().queueNumber)) &&
           incoming().updatedAt == request.time
         )
@@ -1058,6 +1091,131 @@ service cloud.firestore {
       allow create: if isAdmin() && settingId == 'schedule' && isValidClinicSettingsSchema(incoming()) && incoming().updatedAt == request.time;
       allow update: if isAdmin() && settingId == 'schedule' && isValidClinicSettingsSchema(incoming()) && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    function isValidMedicineSchema(data) {
+      return data.keys().hasAll([
+          'name',
+          'category',
+          'unit',
+          'stock',
+          'minStock',
+          'sellPrice',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code',
+          'name',
+          'genericName',
+          'category',
+          'unit',
+          'stock',
+          'minStock',
+          'sellPrice',
+          'expiryDate',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        (!('code' in data) || (data.code is string && data.code.size() <= 24)) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        (!('genericName' in data) || (data.genericName is string && data.genericName.size() <= 100)) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+        data.unit is string && data.unit in [
+          'Tablet',
+          'Kapsul',
+          'Sirup / Botol',
+          'Strip',
+          'Tube / Salep',
+          'Sachet',
+          'Ampul / Vial',
+          'Tetes / Botol'
+        ] &&
+        data.stock is int && data.stock >= 0 && data.stock <= 1000000 &&
+        data.minStock is int && data.minStock >= 0 && data.minStock <= 100000 &&
+        data.sellPrice is int && data.sellPrice >= 0 && data.sellPrice <= 100000000 &&
+        (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 10 && data.expiryDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$'))) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMedicineStockLogSchema(data) {
+      return data.keys().hasAll([
+          'medicineId',
+          'medicineName',
+          'unit',
+          'action',
+          'qtyDelta',
+          'stockBefore',
+          'stockAfter',
+          'note',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'medicineId',
+          'medicineName',
+          'unit',
+          'action',
+          'qtyDelta',
+          'stockBefore',
+          'stockAfter',
+          'note',
+          'registrationId',
+          'patientName',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'createdAt'
+        ]) &&
+        isValidId(data.medicineId) &&
+        data.medicineName is string && data.medicineName.size() >= 1 && data.medicineName.size() <= 100 &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+        data.action is string && data.action in ['in', 'out_dispense', 'adjustment', 'opname'] &&
+        data.qtyDelta is int && data.qtyDelta >= -100000 && data.qtyDelta <= 100000 &&
+        data.stockBefore is int && data.stockBefore >= 0 && data.stockBefore <= 1000000 &&
+        data.stockAfter is int && data.stockAfter >= 0 && data.stockAfter <= 1000000 &&
+        data.note is string && data.note.size() <= 250 &&
+        (!('registrationId' in data) || (data.registrationId is string && data.registrationId.size() <= 128)) &&
+        (!('patientName' in data) || (data.patientName is string && data.patientName.size() <= 80)) &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.actorRole is string && data.actorRole in ['admin', 'suster', 'dokter', 'apoteker'] &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection: medicines (Master Pharmacy Formulary & Stock) ---
+    match /medicines/{medicineId} {
+      allow get: if isStaff() && isValidId(medicineId);
+      allow list: if isStaff();
+      allow create: if isPharmacyStaff() &&
+        isValidId(medicineId) &&
+        isValidMedicineSchema(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isPharmacyStaff() &&
+        isValidId(medicineId) &&
+        isValidMedicineSchema(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(medicineId);
+    }
+
+    // --- Collection: medicineStockLogs (Immutable Stock Movement Ledger) ---
+    match /medicineStockLogs/{logId} {
+      allow get: if isStaff() && isValidId(logId);
+      allow list: if isStaff();
+      allow create: if isPharmacyStaff() &&
+        isValidId(logId) &&
+        isValidMedicineStockLogSchema(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

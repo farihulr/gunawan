@@ -474,6 +474,23 @@
           "maxLength": 600,
           "description": "Plan: Medication prescription written by the doctor for pharmacy."
         },
+        "prescriptionItems": {
+          "type": "array",
+          "description": "Optional structured prescription items linked to medicines master formulary.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "medicineId": { "type": "string", "minLength": 0, "maxLength": 128 },
+              "medicineName": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+              "qty": { "type": "integer" },
+              "dosage": { "type": "string", "minLength": 0, "maxLength": 120 },
+              "unitPrice": { "type": "integer" },
+              "subtotal": { "type": "integer" }
+            },
+            "required": ["medicineName", "unit", "qty", "dosage", "unitPrice", "subtotal"]
+          }
+        },
         "followUpNote": {
           "type": "string",
           "minLength": 0,
@@ -484,6 +501,10 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when doctor consultation was completed."
+        },
+        "consultationFee": {
+          "type": "integer",
+          "description": "Optional doctor/clinic consultation & medical action fee in IDR."
         },
         "totalPayment": {
           "type": "integer",
@@ -499,6 +520,10 @@
           "minLength": 0,
           "maxLength": 400,
           "description": "Pharmacy dispensing or dosage instruction note."
+        },
+        "stockDeducted": {
+          "type": "boolean",
+          "description": "Idempotency flag indicating whether stock has already been deducted upon dispensing."
         },
         "dispensedAt": {
           "type": "string",
@@ -937,6 +962,81 @@
         }
       },
       "required": ["openDays", "updatedAt"]
+    },
+    "Medicine": {
+      "title": "Medicine",
+      "description": "Master clinic pharmacy formulary & inventory item managed by apoteker and admin.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 0, "maxLength": 24 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "genericName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "Tablet",
+            "Kapsul",
+            "Sirup / Botol",
+            "Strip",
+            "Tube / Salep",
+            "Sachet",
+            "Ampul / Vial",
+            "Tetes / Botol"
+          ]
+        },
+        "stock": { "type": "integer" },
+        "minStock": { "type": "integer" },
+        "sellPrice": { "type": "integer" },
+        "expiryDate": {
+          "type": "string",
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$",
+          "minLength": 0,
+          "maxLength": 10
+        },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "unit", "stock", "minStock", "sellPrice", "isActive", "createdAt", "updatedAt"]
+    },
+    "MedicineStockLog": {
+      "title": "MedicineStockLog",
+      "description": "Immutable append-only stock movement ledger for pharmacy inventory (stock in, dispense out, opname, adjustment).",
+      "type": "object",
+      "properties": {
+        "medicineId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "medicineName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "action": {
+          "type": "string",
+          "enum": ["in", "out_dispense", "adjustment", "opname"]
+        },
+        "qtyDelta": { "type": "integer" },
+        "stockBefore": { "type": "integer" },
+        "stockAfter": { "type": "integer" },
+        "note": { "type": "string", "minLength": 0, "maxLength": 250 },
+        "registrationId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "patientName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorRole": { "type": "string", "enum": ["admin", "suster", "dokter", "apoteker"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "medicineId",
+        "medicineName",
+        "unit",
+        "action",
+        "qtyDelta",
+        "stockBefore",
+        "stockAfter",
+        "note",
+        "actorUid",
+        "actorName",
+        "actorRole",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -975,6 +1075,14 @@
     "/clinicSettings/{settingId}": {
       "schema": { "$ref": "#/entities/ClinicScheduleSettings" },
       "description": "Publicly readable non-PII clinic open-days settings (document ID: schedule)."
+    },
+    "/medicines/{medicineId}": {
+      "schema": { "$ref": "#/entities/Medicine" },
+      "description": "Clinic pharmacy master medicine formulary and live stock levels."
+    },
+    "/medicineStockLogs/{logId}": {
+      "schema": { "$ref": "#/entities/MedicineStockLog" },
+      "description": "Immutable append-only medicine stock movement logs."
     }
   }
 }

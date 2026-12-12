@@ -1503,6 +1503,13 @@ export function RekamMedisView({
         }),
       });
 
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'Endpoint backend Analisa AI (/api/ai-diagnosis-analysis) tidak aktif di hosting statis ini. Jalankan fitur ini melalui server aplikasi penuh (AI Studio / Cloud Run).'
+        );
+      }
+
       const data = (await resp.json().catch(() => ({}))) as {
         analysis?: AiDiagnosisAnalysisResult;
         analyzedVisitsCount?: number;

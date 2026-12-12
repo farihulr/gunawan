@@ -13,6 +13,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -99,6 +100,7 @@ import {
   MAX_CLINIC_NAME_LENGTH,
   MAX_DOCTOR_DIAGNOSIS_LENGTH,
   MAX_DOCTOR_NAME_LENGTH,
+  MAX_DOSAGE_LENGTH,
   MAX_EXAM_NOTE_LENGTH,
   MAX_FOLLOW_UP_NOTE_LENGTH,
   MAX_HEART_RATE_LENGTH,
@@ -107,7 +109,9 @@ import {
   MAX_ICD10_DISPLAY_EN_LENGTH,
   MAX_ICD10_NAME_LENGTH,
   MAX_MEDICAL_ACTION_LENGTH,
+  MAX_MEDICINE_NAME_LENGTH,
   MAX_PHARMACY_NOTE_LENGTH,
+  MAX_PRESCRIPTION_ITEMS,
   MAX_PRESCRIPTION_LENGTH,
   MAX_RESPIRATORY_RATE_LENGTH,
   MAX_RM_NUMBER_LENGTH,
@@ -119,10 +123,13 @@ import {
   type ClinicProfile,
   type ClinicSession,
   type InsuranceType,
+  type MedicineItem,
+  type MedicineUnit,
   type PatientEmrProfile,
   type PatientGender,
   type PatientRegistration,
   type PaymentStatus,
+  type PrescriptionLineItem,
   type RegistrationStatus,
   type SatusehatMode,
   type SatusehatSyncStatus,
@@ -141,6 +148,7 @@ import {
   safeMaskedPhone,
 } from '../utils/queueSummary';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { ApotekView } from './ApotekView';
 import {
   ClinicWorkflowModals,
   type ActiveModalStage,
@@ -165,7 +173,7 @@ interface AdminQueueViewProps {
 }
 
 type StatusFilter = 'all' | RegistrationStatus;
-type AdminSectionTab = 'queue' | 'emr' | 'reports' | 'schedule' | 'account';
+type AdminSectionTab = 'queue' | 'pharmacy' | 'emr' | 'reports' | 'schedule' | 'account';
 
 const STATUS_LABELS: Record<RegistrationStatus, string> = {
   waiting: 'Menunggu Suster',
@@ -246,14 +254,44 @@ function mapRegistrationDoc(docSnap: {
     doctorSip: d.doctorSip ? String(d.doctorSip) : '',
     medicalAction: d.medicalAction ? String(d.medicalAction) : '',
     prescription: d.prescription ? String(d.prescription) : '',
+    prescriptionItems: Array.isArray(d.prescriptionItems)
+      ? d.prescriptionItems
+          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+          .slice(0, MAX_PRESCRIPTION_ITEMS)
+          .map((item) => {
+            const qty = Math.min(1000, Math.max(1, Math.round(Number(item.qty) || 1)));
+            const unitPrice = Math.min(
+              100000000,
+              Math.max(0, Math.round(Number(item.unitPrice) || 0))
+            );
+            const medId = item.medicineId ? String(item.medicineId).trim().slice(0, 128) : '';
+            return {
+              ...(medId ? { medicineId: medId } : {}),
+              medicineName: String(item.medicineName || '')
+                .trim()
+                .slice(0, MAX_MEDICINE_NAME_LENGTH),
+              unit: String(item.unit || 'Tablet').trim().slice(0, 30),
+              qty,
+              dosage: String(item.dosage || '').trim().slice(0, MAX_DOSAGE_LENGTH),
+              unitPrice,
+              subtotal: qty * unitPrice,
+            };
+          })
+          .filter((item) => item.medicineName)
+      : [],
     followUpNote: d.followUpNote ? String(d.followUpNote) : '',
     doctorExaminedAt: d.doctorExaminedAt?.toDate ? d.doctorExaminedAt.toDate() : null,
+    consultationFee:
+      typeof d.consultationFee === 'number' && !Number.isNaN(d.consultationFee)
+        ? d.consultationFee
+        : null,
     totalPayment:
       typeof d.totalPayment === 'number' && !Number.isNaN(d.totalPayment)
         ? d.totalPayment
         : null,
     paymentStatus: d.paymentStatus as PaymentStatus | undefined,
     pharmacyNote: d.pharmacyNote ? String(d.pharmacyNote) : '',
+    stockDeducted: Boolean(d.stockDeducted),
     dispensedAt: d.dispensedAt?.toDate ? d.dispensedAt.toDate() : null,
     satusehatStatus: d.satusehatStatus as SatusehatSyncStatus | undefined,
     satusehatMode: d.satusehatMode as SatusehatMode | undefined,
@@ -319,6 +357,8 @@ export function AdminQueueView({
   const [session, setSession] = useState<ClinicSession | null>(null);
   const [registrations, setRegistrations] = useState<PatientRegistration[]>([]);
   const [loadingList, setLoadingList] = useState(false);
+  const [medicines, setMedicines] = useState<MedicineItem[]>([]);
+  const [loadingMedicines, setLoadingMedicines] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
@@ -559,6 +599,50 @@ export function AdminQueueView({
 
     return unsubscribe;
   }, [authReady, user, isStaffVerified, selectedDate]);
+
+  // Listen to Master Obat (medicines) for verified staff
+  useEffect(() => {
+    if (!authReady || !user || !isStaffVerified) {
+      setMedicines([]);
+      setLoadingMedicines(false);
+      return;
+    }
+
+    setLoadingMedicines(true);
+    const q = query(collection(db, 'medicines'), limit(300));
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const rows: MedicineItem[] = snapshot.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            code: String(d.code || ''),
+            name: String(d.name || ''),
+            genericName: d.genericName ? String(d.genericName) : '',
+            category: String(d.category || 'Lainnya'),
+            unit: (d.unit || 'Tablet') as MedicineUnit,
+            stock: Number(d.stock || 0),
+            minStock: Number(d.minStock || 0),
+            sellPrice: Number(d.sellPrice || 0),
+            expiryDate: d.expiryDate ? String(d.expiryDate) : '',
+            isActive: d.isActive !== false,
+            createdAt: d.createdAt?.toDate ? d.createdAt.toDate() : null,
+            updatedAt: d.updatedAt?.toDate ? d.updatedAt.toDate() : null,
+          };
+        });
+        rows.sort((a, b) => a.name.localeCompare(b.name, 'id'));
+        setMedicines(rows);
+        setLoadingMedicines(false);
+      },
+      (error) => {
+        setLoadingMedicines(false);
+        handleFirestoreError(error, OperationType.LIST, 'medicines');
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, user, isStaffVerified]);
 
   const upsertCachedEmrProfile = useCallback((profile: PatientEmrProfile) => {
     if (!profile.phone) return;
@@ -1382,6 +1466,30 @@ export function AdminQueueView({
     const diagnosis = values.doctorDiagnosis.trim().slice(0, MAX_DOCTOR_DIAGNOSIS_LENGTH);
     const medicalAction = values.medicalAction.trim().slice(0, MAX_MEDICAL_ACTION_LENGTH);
     const rx = values.prescription.trim().slice(0, MAX_PRESCRIPTION_LENGTH);
+    const prescriptionItems: PrescriptionLineItem[] = Array.isArray(values.prescriptionItems)
+      ? values.prescriptionItems
+          .slice(0, MAX_PRESCRIPTION_ITEMS)
+          .map((item) => {
+            const qty = Math.min(1000, Math.max(1, Math.round(Number(item.qty) || 1)));
+            const unitPrice = Math.min(
+              100000000,
+              Math.max(0, Math.round(Number(item.unitPrice) || 0))
+            );
+            const medId = item.medicineId ? String(item.medicineId).trim().slice(0, 128) : '';
+            return {
+              ...(medId ? { medicineId: medId } : {}),
+              medicineName: String(item.medicineName || '')
+                .trim()
+                .slice(0, MAX_MEDICINE_NAME_LENGTH),
+              unit: String(item.unit || 'Tablet').trim().slice(0, 30),
+              qty,
+              dosage: String(item.dosage || '').trim().slice(0, MAX_DOSAGE_LENGTH),
+              unitPrice,
+              subtotal: qty * unitPrice,
+            };
+          })
+          .filter((item) => item.medicineName)
+      : [];
     const followUpNote = values.followUpNote.trim().slice(0, MAX_FOLLOW_UP_NOTE_LENGTH);
 
     setModalBusy(true);
@@ -1431,6 +1539,7 @@ export function AdminQueueView({
         doctorSip: resolvedDoctorSip,
         medicalAction,
         prescription: rx,
+        prescriptionItems,
         followUpNote,
         doctorExaminedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1504,6 +1613,7 @@ export function AdminQueueView({
             'icd10Code',
             'doctorDiagnosis',
             'prescription',
+            'prescriptionItems',
             'doctorName',
             ...(resolvedDoctorSip ? ['doctorSip'] : []),
             ...(shouldLock ? ['isLocked', 'lockedAt'] : []),
@@ -1539,12 +1649,14 @@ export function AdminQueueView({
     }
   };
 
-  // Stage 3: Pharmacy Save (strictly apoteker-allowed keys in firestore.rules)
+  // Stage 3: Pharmacy Save (strictly apoteker-allowed keys in firestore.rules + atomic stock deduction)
   const handleSavePharmacy = async (
     target: PatientRegistration,
     values: {
       totalPayment: number;
+      consultationFee: number;
       pharmacyNote: string;
+      prescriptionItems: PrescriptionLineItem[];
     },
     markPaidAndServed: boolean
   ) => {
@@ -1557,7 +1669,32 @@ export function AdminQueueView({
     }
 
     const safeAmount = Math.min(100000000, Math.max(0, Math.round(values.totalPayment)));
+    const safeConsultFee = Math.min(100000000, Math.max(0, Math.round(values.consultationFee || 0)));
     const note = values.pharmacyNote.trim().slice(0, MAX_PHARMACY_NOTE_LENGTH);
+    const cleanItems: PrescriptionLineItem[] = Array.isArray(values.prescriptionItems)
+      ? values.prescriptionItems
+          .slice(0, MAX_PRESCRIPTION_ITEMS)
+          .map((item) => {
+            const qty = Math.min(1000, Math.max(1, Math.round(Number(item.qty) || 1)));
+            const unitPrice = Math.min(
+              100000000,
+              Math.max(0, Math.round(Number(item.unitPrice) || 0))
+            );
+            const medId = item.medicineId ? String(item.medicineId).trim().slice(0, 128) : '';
+            return {
+              ...(medId ? { medicineId: medId } : {}),
+              medicineName: String(item.medicineName || '')
+                .trim()
+                .slice(0, MAX_MEDICINE_NAME_LENGTH),
+              unit: String(item.unit || 'Tablet').trim().slice(0, 30),
+              qty,
+              dosage: String(item.dosage || '').trim().slice(0, MAX_DOSAGE_LENGTH),
+              unitPrice,
+              subtotal: qty * unitPrice,
+            };
+          })
+          .filter((item) => item.medicineName)
+      : [];
 
     setModalBusy(true);
     setModalFeedback(null);
@@ -1575,22 +1712,133 @@ export function AdminQueueView({
         .trim()
         .slice(0, MAX_DOCTOR_NAME_LENGTH);
 
-      await updateDoc(doc(db, 'registrations', target.id), {
-        ...(markPaidAndServed ? { status: 'served' } : {}),
-        totalPayment: safeAmount,
-        paymentStatus: markPaidAndServed ? 'paid' : target.paymentStatus === 'paid' ? 'paid' : 'unpaid',
-        pharmacyNote: note,
-        dispensedAt: serverTimestamp(),
-        ...(markPaidAndServed
-          ? {
-              isLocked: true,
-              lockedAt: serverTimestamp(),
-              lockedByUid: user?.uid || '',
-              lockedByName: resolvedStaffName,
+      if (markPaidAndServed) {
+        const groupedMedQty = new Map<string, number>();
+        for (const item of cleanItems) {
+          if (item.medicineId) {
+            groupedMedQty.set(item.medicineId, (groupedMedQty.get(item.medicineId) || 0) + item.qty);
+          }
+        }
+
+        activeOpType = OperationType.WRITE;
+        activePath = `registrations/${target.id}`;
+        const deductedItems = await runTransaction(db, async (tx) => {
+          const regRef = doc(db, 'registrations', target.id);
+          const regSnap = await tx.get(regRef);
+          if (!regSnap.exists()) {
+            throw new Error('Data kunjungan pasien tidak ditemukan.');
+          }
+          const regData = regSnap.data();
+          if (regData.isLocked) {
+            throw new Error('Rekam medis kunjungan ini sudah dikunci permanen.');
+          }
+
+          const alreadyDeducted = Boolean(regData.stockDeducted);
+          const medSnapshots: Array<{
+            medId: string;
+            reqQty: number;
+            name: string;
+            unit: string;
+            stockBefore: number;
+            stockAfter: number;
+          }> = [];
+
+          if (!alreadyDeducted && groupedMedQty.size > 0) {
+            for (const [medId, reqQty] of groupedMedQty.entries()) {
+              const medSnap = await tx.get(doc(db, 'medicines', medId));
+              if (!medSnap.exists()) {
+                throw new Error(
+                  `Obat dengan ID "${medId}" tidak ditemukan di Master Obat.`
+                );
+              }
+              const medData = medSnap.data();
+              const currentStock = Number(medData.stock || 0);
+              const medName = String(medData.name || medId);
+              const medUnit = String(medData.unit || 'Tablet');
+              if (currentStock < reqQty) {
+                throw new Error(
+                  `Stok obat "${medName}" tidak mencukupi (tersisa ${currentStock} ${medUnit}, diminta ${reqQty}).`
+                );
+              }
+              medSnapshots.push({
+                medId,
+                reqQty,
+                name: medName,
+                unit: medUnit,
+                stockBefore: currentStock,
+                stockAfter: currentStock - reqQty,
+              });
             }
-          : {}),
-        updatedAt: serverTimestamp(),
-      });
+
+            for (const m of medSnapshots) {
+              tx.update(doc(db, 'medicines', m.medId), {
+                stock: m.stockAfter,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+
+          tx.update(regRef, {
+            status: 'served',
+            prescriptionItems: cleanItems,
+            consultationFee: safeConsultFee,
+            totalPayment: safeAmount,
+            paymentStatus: 'paid',
+            pharmacyNote: note,
+            stockDeducted: alreadyDeducted || medSnapshots.length > 0,
+            dispensedAt: serverTimestamp(),
+            isLocked: true,
+            lockedAt: serverTimestamp(),
+            lockedByUid: user?.uid || '',
+            lockedByName: resolvedStaffName,
+            updatedAt: serverTimestamp(),
+          });
+
+          return medSnapshots;
+        });
+
+        if (deductedItems.length > 0 && user?.uid) {
+          activeOpType = OperationType.WRITE;
+          activePath = 'medicineStockLogs';
+          const LOG_CHUNK = 4;
+          for (let i = 0; i < deductedItems.length; i += LOG_CHUNK) {
+            const chunk = deductedItems.slice(i, i + LOG_CHUNK);
+            const logBatch = writeBatch(db);
+            for (const m of chunk) {
+              const logId = `disp_${target.id}_${m.medId}_${Date.now()}`
+                .replace(/[^a-zA-Z0-9_-]/g, '')
+                .slice(0, 128);
+              logBatch.set(doc(db, 'medicineStockLogs', logId), {
+                medicineId: m.medId,
+                medicineName: m.name,
+                unit: m.unit,
+                action: 'out_dispense',
+                qtyDelta: -m.reqQty,
+                stockBefore: m.stockBefore,
+                stockAfter: m.stockAfter,
+                note: `Penyerahan resep No. ${formatQueueNumber(target.queueNumber)}`,
+                registrationId: target.id,
+                patientName: target.patientName.slice(0, 80),
+                actorUid: user.uid,
+                actorName: resolvedStaffName,
+                actorRole: staffRole ?? 'apoteker',
+                createdAt: serverTimestamp(),
+              });
+            }
+            await logBatch.commit();
+          }
+        }
+      } else {
+        await updateDoc(doc(db, 'registrations', target.id), {
+          prescriptionItems: cleanItems,
+          consultationFee: safeConsultFee,
+          totalPayment: safeAmount,
+          paymentStatus: target.paymentStatus === 'paid' ? 'paid' : 'unpaid',
+          pharmacyNote: note,
+          dispensedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       const updatedRows = markPaidAndServed
         ? registrations.map((r) => (r.id === target.id ? { ...r, status: nextStatus } : r))
@@ -1626,12 +1874,14 @@ export function AdminQueueView({
           actorUid: user.uid,
           actorName: resolvedStaffName,
           actorRole: staffRole ?? 'apoteker',
-          summary: `${markPaidAndServed ? 'Penyerahan obat, Lunas & Kunci RM otomatis' : 'Simpan data apotek'} · Total ${formatRupiah(safeAmount)}`,
+          summary: `${markPaidAndServed ? 'Penyerahan obat, potong stok, Lunas & Kunci RM' : 'Simpan data apotek'} · Total ${formatRupiah(safeAmount)}`,
           changedFields: [
+            'prescriptionItems',
+            'consultationFee',
             'totalPayment',
             'paymentStatus',
             'pharmacyNote',
-            ...(markPaidAndServed ? ['status', 'isLocked'] : []),
+            ...(markPaidAndServed ? ['status', 'stockDeducted', 'isLocked'] : []),
           ],
         });
       }
@@ -1643,7 +1893,7 @@ export function AdminQueueView({
       if (markPaidAndServed) {
         closeWorkflowModal();
         setActionMessage(
-          `Pembayaran ${formatRupiah(safeAmount)} untuk No. ${formatQueueNumber(target.queueNumber)} (${target.patientName}) lunas, pasien selesai & RM terkunci permanen.`
+          `Pembayaran ${formatRupiah(safeAmount)} untuk No. ${formatQueueNumber(target.queueNumber)} (${target.patientName}) lunas, stok apotek terpotong otomatis & RM terkunci.`
         );
       } else {
         setModalFeedback({
@@ -1652,7 +1902,16 @@ export function AdminQueueView({
         });
       }
     } catch (error) {
-      handleFirestoreError(error, activeOpType, activePath);
+      if (
+        error instanceof Error &&
+        (error.message.includes('Stok obat') ||
+          error.message.includes('tidak ditemukan') ||
+          error.message.includes('dikunci permanen'))
+      ) {
+        setModalFeedback({ type: 'error', text: error.message });
+      } else {
+        handleFirestoreError(error, activeOpType, activePath);
+      }
     } finally {
       setModalBusy(false);
     }
@@ -3044,17 +3303,26 @@ export function AdminQueueView({
     staffRole === 'admin'
       ? [
           ['queue', 'Antrian Pasien'],
+          ['pharmacy', 'Apotek & Obat'],
           ['emr', 'Rekam Medis'],
           ['reports', 'Laporan'],
           ['schedule', 'Profil & Jadwal Klinik'],
           ['account', 'Akun'],
         ]
-      : [
-          ['queue', 'Antrian Pasien'],
-          ['emr', 'Rekam Medis'],
-          ['reports', 'Laporan'],
-          ['account', 'Akun'],
-        ];
+      : staffRole === 'apoteker' || staffRole === 'dokter'
+        ? [
+            ['queue', 'Antrian Pasien'],
+            ['pharmacy', 'Apotek & Obat'],
+            ['emr', 'Rekam Medis'],
+            ['reports', 'Laporan'],
+            ['account', 'Akun'],
+          ]
+        : [
+            ['queue', 'Antrian Pasien'],
+            ['emr', 'Rekam Medis'],
+            ['reports', 'Laporan'],
+            ['account', 'Akun'],
+          ];
 
   const filterOptions: ReadonlyArray<readonly [StatusFilter, string]> =
     effectiveRole === 'suster'
@@ -3170,13 +3438,15 @@ export function AdminQueueView({
             <span className="text-slate-700 font-medium">
               {adminTab === 'emr'
                 ? 'Modul Rekam Medis Elektronik (RME)'
-                : adminTab === 'reports'
-                  ? 'Modul Laporan Klinik & Statistik'
-                  : adminTab === 'schedule'
-                    ? 'Pengaturan Profil Klinik & Jadwal Buka'
-                    : adminTab === 'account'
-                      ? 'Pengaturan Akun Petugas'
-                      : 'Modul Antrian & Pelayanan'}
+                : adminTab === 'pharmacy'
+                  ? 'Modul Farmasi, Master Obat & Kartu Stok'
+                  : adminTab === 'reports'
+                    ? 'Modul Laporan Klinik & Statistik'
+                    : adminTab === 'schedule'
+                      ? 'Pengaturan Profil Klinik & Jadwal Buka'
+                      : adminTab === 'account'
+                        ? 'Pengaturan Akun Petugas'
+                        : 'Modul Antrian & Pelayanan'}
             </span>
           </p>
 
@@ -3438,6 +3708,16 @@ export function AdminQueueView({
             </button>
           </section>
         </div>
+      )}
+
+      {adminTab === 'pharmacy' && (
+        <ApotekView
+          medicines={medicines}
+          loadingMedicines={loadingMedicines}
+          staffRole={staffRole}
+          actorUid={user.uid}
+          actorName={staffDisplayName || formatAdminIdentity(user.email) || clinicProfile.clinicName || CLINIC_NAME}
+        />
       )}
 
       {adminTab === 'emr' && (
@@ -4556,6 +4836,7 @@ export function AdminQueueView({
         emrProfile={
           activeModalPatient?.phone ? emrByPhone.get(activeModalPatient.phone) ?? null : null
         }
+        medicines={medicines}
         onCloseModal={closeWorkflowModal}
         modalBusy={modalBusy || actionBusy}
         modalFeedback={modalFeedback}

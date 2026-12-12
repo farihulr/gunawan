@@ -22,6 +22,11 @@ import {
   calculateAgeYears,
   calculateBmi,
 } from '../constants/emr';
+import {
+  DOSAGE_PRESET_OPTIONS,
+  findAllergyMatches,
+  formatPrescriptionItemsText,
+} from '../constants/pharmacy';
 import { useIcd10Search } from '../hooks/useIcd10Search';
 import {
   DEFAULT_CLINIC_PROFILE,
@@ -38,6 +43,7 @@ import {
   MAX_BODY_TEMP_LENGTH,
   MAX_CHRONIC_CONDITIONS_LENGTH,
   MAX_DOCTOR_DIAGNOSIS_LENGTH,
+  MAX_DOSAGE_LENGTH,
   MAX_EXAM_NOTE_LENGTH,
   MAX_FOLLOW_UP_NOTE_LENGTH,
   MAX_HEART_RATE_LENGTH,
@@ -46,15 +52,19 @@ import {
   MAX_ICD10_DISPLAY_EN_LENGTH,
   MAX_ICD10_NAME_LENGTH,
   MAX_MEDICAL_ACTION_LENGTH,
+  MAX_MEDICINE_NAME_LENGTH,
   MAX_PHARMACY_NOTE_LENGTH,
+  MAX_PRESCRIPTION_ITEMS,
   MAX_PRESCRIPTION_LENGTH,
   MAX_RESPIRATORY_RATE_LENGTH,
   MAX_SECONDARY_DIAGNOSES,
   MAX_SPO2_LENGTH,
   MAX_WEIGHT_KG_LENGTH,
   type ClinicProfile,
+  type MedicineItem,
   type PatientEmrProfile,
   type PatientRegistration,
+  type PrescriptionLineItem,
   type RegistrationStatus,
   type SecondaryDiagnosisItem,
   type StaffRole,
@@ -90,6 +100,7 @@ export interface DoctorSavePayload {
   doctorDiagnosis: string;
   medicalAction: string;
   prescription: string;
+  prescriptionItems?: PrescriptionLineItem[];
   followUpNote: string;
   anamnesis?: string;
   bloodPressure?: string;
@@ -112,6 +123,7 @@ interface ClinicWorkflowModalsProps {
   modalTarget: PatientRegistration | null;
   modalStage: ActiveModalStage | null;
   emrProfile: PatientEmrProfile | null;
+  medicines?: MedicineItem[];
   onCloseModal: () => void;
   modalBusy: boolean;
   modalFeedback: ModalFeedback | null;
@@ -129,7 +141,9 @@ interface ClinicWorkflowModalsProps {
     target: PatientRegistration,
     values: {
       totalPayment: number;
+      consultationFee: number;
       pharmacyNote: string;
+      prescriptionItems: PrescriptionLineItem[];
     },
     markPaidAndServed: boolean
   ) => Promise<void>;
@@ -153,6 +167,7 @@ export function ClinicWorkflowModals({
   modalTarget,
   modalStage,
   emrProfile,
+  medicines = [],
   onCloseModal,
   modalBusy,
   modalFeedback,
@@ -202,11 +217,18 @@ export function ClinicWorkflowModals({
   const [doctorDiagnosis, setDoctorDiagnosis] = useState('');
   const [medicalAction, setMedicalAction] = useState('');
   const [prescription, setPrescription] = useState('');
+  const [prescriptionItems, setPrescriptionItems] = useState<PrescriptionLineItem[]>([]);
+  const [rxManuallyEdited, setRxManuallyEdited] = useState(false);
+  const [showMedPicker, setShowMedPicker] = useState(false);
+  const [medSearchQuery, setMedSearchQuery] = useState('');
+  const [customMedName, setCustomMedName] = useState('');
   const [followUpNote, setFollowUpNote] = useState('');
   const [editVitalsInDoctor, setEditVitalsInDoctor] = useState(false);
 
   // Pharmacy
+  const [consultationFeeDigits, setConsultationFeeDigits] = useState('');
   const [paymentDigits, setPaymentDigits] = useState('');
+  const [paymentManuallyEdited, setPaymentManuallyEdited] = useState(false);
   const [pharmacyNote, setPharmacyNote] = useState('');
 
   // Print preview state (for Pharmacy receipt or EMR History summary)
@@ -243,15 +265,44 @@ export function ClinicWorkflowModals({
     setShowIcdPicker(false);
     setDoctorDiagnosis(modalTarget.doctorDiagnosis || '');
     setMedicalAction(modalTarget.medicalAction || '');
+    const initialItems = Array.isArray(modalTarget.prescriptionItems)
+      ? modalTarget.prescriptionItems.slice(0, MAX_PRESCRIPTION_ITEMS)
+      : [];
+    setPrescriptionItems(initialItems);
     setPrescription(modalTarget.prescription || '');
+    setRxManuallyEdited(
+      Boolean(
+        modalTarget.prescription &&
+          initialItems.length > 0 &&
+          modalTarget.prescription.trim() !== formatPrescriptionItemsText(initialItems).trim()
+      )
+    );
+    setShowMedPicker(false);
+    setMedSearchQuery('');
+    setCustomMedName('');
     setFollowUpNote(modalTarget.followUpNote || '');
     setEditVitalsInDoctor(false);
 
-    setPaymentDigits(
-      modalTarget.totalPayment !== null && modalTarget.totalPayment !== undefined
-        ? String(modalTarget.totalPayment)
-        : ''
-    );
+    const initialConsultFee =
+      modalTarget.consultationFee !== null && modalTarget.consultationFee !== undefined
+        ? modalTarget.consultationFee
+        : 0;
+    setConsultationFeeDigits(initialConsultFee > 0 ? String(initialConsultFee) : '');
+
+    const itemsSum = initialItems.reduce((acc, item) => acc + (Number(item.subtotal) || 0), 0);
+    if (modalTarget.totalPayment !== null && modalTarget.totalPayment !== undefined) {
+      setPaymentDigits(String(modalTarget.totalPayment));
+      setPaymentManuallyEdited(
+        initialItems.length > 0 && modalTarget.totalPayment !== itemsSum + initialConsultFee
+      );
+    } else if (initialItems.length > 0 || initialConsultFee > 0) {
+      setPaymentDigits(String(itemsSum + initialConsultFee));
+      setPaymentManuallyEdited(false);
+    } else {
+      setPaymentDigits('');
+      setPaymentManuallyEdited(false);
+    }
+
     setPharmacyNote(modalTarget.pharmacyNote || '');
     setPrintMode('none');
   }, [modalTarget, modalStage, emrProfile]);
@@ -330,12 +381,193 @@ export function ClinicWorkflowModals({
         v.prescription
     ) ?? previousVisits[0];
 
+  const parsedConsultationFee = (() => {
+    const cleaned = consultationFeeDigits.replace(/\D/g, '');
+    if (!cleaned) return 0;
+    const n = Number.parseInt(cleaned, 10);
+    return Number.isNaN(n) ? 0 : Math.min(100000000, Math.max(0, n));
+  })();
+
+  const medicineSubtotal = useMemo(
+    () => prescriptionItems.reduce((sum, item) => sum + (Number(item.subtotal) || 0), 0),
+    [prescriptionItems]
+  );
+
   const parsedPayment = (() => {
     const cleaned = paymentDigits.replace(/\D/g, '');
     if (!cleaned) return 0;
     const n = Number.parseInt(cleaned, 10);
     return Number.isNaN(n) ? 0 : Math.min(100000000, Math.max(0, n));
   })();
+
+  // Keep pharmacy total automatically synced with medicine subtotal + consultation fee unless manually edited
+  useEffect(() => {
+    if (modalStage !== 'pharmacy' || paymentManuallyEdited) return;
+    if (prescriptionItems.length === 0 && parsedConsultationFee === 0) return;
+    setPaymentDigits(String(medicineSubtotal + parsedConsultationFee));
+  }, [
+    modalStage,
+    medicineSubtotal,
+    parsedConsultationFee,
+    prescriptionItems.length,
+    paymentManuallyEdited,
+  ]);
+
+  const medicinesById = useMemo(() => {
+    const map = new Map<string, MedicineItem>();
+    for (const m of medicines) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [medicines]);
+
+  const filteredPickerMedicines = useMemo(() => {
+    const q = medSearchQuery.trim().toLowerCase();
+    return medicines
+      .filter((m) => m.isActive)
+      .filter((m) => {
+        if (!q) return true;
+        return (
+          m.name.toLowerCase().includes(q) ||
+          (m.genericName || '').toLowerCase().includes(q) ||
+          m.code.toLowerCase().includes(q) ||
+          m.category.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 30);
+  }, [medicines, medSearchQuery]);
+
+  const activeAllergiesText = editingAlerts
+    ? allergiesDraft
+    : emrProfile?.allergies || '';
+
+  const prescriptionAllergyWarnings = useMemo(() => {
+    if (!activeAllergiesText.trim()) return [];
+    const warnings: string[] = [];
+    for (const item of prescriptionItems) {
+      const med = item.medicineId ? medicinesById.get(item.medicineId) : undefined;
+      const matches = findAllergyMatches(
+        activeAllergiesText,
+        item.medicineName,
+        med?.genericName
+      );
+      if (matches.length > 0) {
+        warnings.push(`${item.medicineName} (cocok alergi: ${matches.join(', ')})`);
+      }
+    }
+    if (prescriptionItems.length === 0 && prescription.trim()) {
+      const matches = findAllergyMatches(activeAllergiesText, prescription);
+      if (matches.length > 0) {
+        warnings.push(`Catatan resep mengandung kata alergi: ${matches.join(', ')}`);
+      }
+    }
+    return warnings;
+  }, [activeAllergiesText, prescriptionItems, medicinesById, prescription]);
+
+  const stockShortages = useMemo(() => {
+    const qtyByMed = new Map<string, number>();
+    for (const item of prescriptionItems) {
+      if (!item.medicineId) continue;
+      qtyByMed.set(item.medicineId, (qtyByMed.get(item.medicineId) || 0) + item.qty);
+    }
+    const issues: string[] = [];
+    for (const [medId, reqQty] of qtyByMed.entries()) {
+      const med = medicinesById.get(medId);
+      if (!med) {
+        issues.push('Salah satu obat di resep tidak ditemukan di Master Obat.');
+      } else if (reqQty > med.stock) {
+        issues.push(`${med.name}: diminta ${reqQty} ${med.unit}, stok tersisa ${med.stock}.`);
+      }
+    }
+    return issues;
+  }, [prescriptionItems, medicinesById]);
+
+  const syncPrescriptionTextIfAuto = (nextItems: PrescriptionLineItem[]) => {
+    if (!rxManuallyEdited) {
+      setPrescription(formatPrescriptionItemsText(nextItems).slice(0, MAX_PRESCRIPTION_LENGTH));
+    }
+  };
+
+  const handleAddMedicineItem = (med: MedicineItem) => {
+    if (prescriptionItems.length >= MAX_PRESCRIPTION_ITEMS) return;
+    const defaultQty =
+      med.unit === 'Sirup / Botol' || med.unit === 'Tube / Salep' || med.unit === 'Tetes / Botol'
+        ? 1
+        : 10;
+    const qty = med.stock > 0 ? Math.min(defaultQty, med.stock) : defaultQty;
+    const defaultDosage =
+      med.unit === 'Tube / Salep'
+        ? 'Oles tipis 2-3x sehari'
+        : med.unit === 'Sirup / Botol'
+          ? '3x1 sendok takar sesudah makan'
+          : '3x1 sesudah makan';
+
+    const nextItems: PrescriptionLineItem[] = [
+      ...prescriptionItems,
+      {
+        medicineId: med.id,
+        medicineName: med.name.slice(0, MAX_MEDICINE_NAME_LENGTH),
+        unit: med.unit,
+        qty,
+        dosage: defaultDosage,
+        unitPrice: med.sellPrice,
+        subtotal: qty * med.sellPrice,
+      },
+    ];
+    setPrescriptionItems(nextItems);
+    syncPrescriptionTextIfAuto(nextItems);
+  };
+
+  const handleAddCustomMedicineItem = () => {
+    const clean = customMedName.trim().slice(0, MAX_MEDICINE_NAME_LENGTH);
+    if (!clean || prescriptionItems.length >= MAX_PRESCRIPTION_ITEMS) return;
+    const nextItems: PrescriptionLineItem[] = [
+      ...prescriptionItems,
+      {
+        medicineName: clean,
+        unit: 'Tablet',
+        qty: 10,
+        dosage: '3x1 sesudah makan',
+        unitPrice: 0,
+        subtotal: 0,
+      },
+    ];
+    setPrescriptionItems(nextItems);
+    setCustomMedName('');
+    syncPrescriptionTextIfAuto(nextItems);
+  };
+
+  const handleUpdatePrescriptionItem = (
+    idx: number,
+    patch: Partial<PrescriptionLineItem>
+  ) => {
+    const nextItems = prescriptionItems.map((item, i) => {
+      if (i !== idx) return item;
+      const qty =
+        patch.qty !== undefined
+          ? Math.min(1000, Math.max(1, Math.round(patch.qty)))
+          : item.qty;
+      const unitPrice =
+        patch.unitPrice !== undefined
+          ? Math.min(100000000, Math.max(0, Math.round(patch.unitPrice)))
+          : item.unitPrice;
+      return {
+        ...item,
+        ...patch,
+        qty,
+        unitPrice,
+        subtotal: qty * unitPrice,
+      };
+    });
+    setPrescriptionItems(nextItems);
+    syncPrescriptionTextIfAuto(nextItems);
+  };
+
+  const handleRemovePrescriptionItem = (idx: number) => {
+    const nextItems = prescriptionItems.filter((_, i) => i !== idx);
+    setPrescriptionItems(nextItems);
+    syncPrescriptionTextIfAuto(nextItems);
+  };
 
   const defaultStageForRole: ActiveModalStage =
     activeRole === 'dokter' ? 'doctor' : activeRole === 'apoteker' ? 'pharmacy' : 'nurse';
@@ -1318,22 +1550,257 @@ export function ClinicWorkflowModals({
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
+                {/* Structured E-Resep + Free-Text Prescription (Doctor) */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label htmlFor="doc-rx" className="block text-xs font-semibold text-slate-700">
-                      Resep Obat untuk Apoteker (P)
+                      E-Resep Obat dari Master Apotek ({prescriptionItems.length}/{MAX_PRESCRIPTION_ITEMS})
                     </label>
-                    <span className="text-[11px] text-slate-500 tabular-nums">
-                      {prescription.length}/{MAX_PRESCRIPTION_LENGTH}
+                    <button
+                      type="button"
+                      onClick={() => setShowMedPicker((prev) => !prev)}
+                      className="text-xs font-semibold text-teal-700 hover:underline inline-flex items-center gap-1"
+                    >
+                      <Pill className="w-3.5 h-3.5" />
+                      <span>
+                        {showMedPicker
+                          ? 'Tutup Daftar Obat'
+                          : `Pilih dari Master Obat (${medicines.filter((m) => m.isActive).length})`}
+                      </span>
+                    </button>
+                  </div>
+
+                  {prescriptionAllergyWarnings.length > 0 && (
+                    <div className="bg-rose-50 border border-rose-300 rounded-xl px-3.5 py-2.5 text-xs text-rose-950 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="font-bold">Peringatan Alergi Obat Terdeteksi</p>
+                        {prescriptionAllergyWarnings.map((warn) => (
+                          <p key={warn}>{warn}</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {showMedPicker && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={medSearchQuery}
+                          onChange={(e) => setMedSearchQuery(e.target.value)}
+                          placeholder="Cari nama obat / zat aktif (misal: Paracetamol, Amoxicillin, Omeprazole)..."
+                          className="w-full min-h-[38px] pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        />
+                      </div>
+
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 bg-white border border-slate-200 rounded-lg">
+                        {filteredPickerMedicines.length === 0 ? (
+                          <p className="p-3 text-xs text-slate-500">
+                            {medicines.length === 0
+                              ? 'Master Obat belum diisi. Anda bisa menulis resep manual di bawah atau menambahkan obat di tab Apotek & Obat.'
+                              : 'Obat tidak ditemukan di Master Obat.'}
+                          </p>
+                        ) : (
+                          filteredPickerMedicines.map((med) => {
+                            const allergyHits = findAllergyMatches(
+                              activeAllergiesText,
+                              med.name,
+                              med.genericName
+                            );
+                            const alreadyAdded = prescriptionItems.some(
+                              (item) => item.medicineId === med.id
+                            );
+                            const outOfStock = med.stock <= 0;
+                            return (
+                              <button
+                                key={med.id}
+                                type="button"
+                                disabled={
+                                  prescriptionItems.length >= MAX_PRESCRIPTION_ITEMS || outOfStock
+                                }
+                                onClick={() => handleAddMedicineItem(med)}
+                                className="w-full px-3 py-2 text-left hover:bg-teal-50/70 disabled:opacity-50 flex items-center justify-between gap-3 text-xs transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-900 truncate">
+                                    {med.name}
+                                    {alreadyAdded && (
+                                      <span className="ml-1.5 text-[11px] font-medium text-teal-700">
+                                        (Sudah dipilih)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {med.genericName ? `${med.genericName} · ` : ''}
+                                    {med.unit} · {formatRupiah(med.sellPrice)}
+                                  </p>
+                                  {allergyHits.length > 0 && (
+                                    <p className="text-[11px] font-bold text-rose-700 mt-0.5">
+                                      Peringatan Alergi: {allergyHits.join(', ')}
+                                    </p>
+                                  )}
+                                </div>
+                                <span
+                                  className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                                    outOfStock
+                                      ? 'text-rose-700'
+                                      : med.stock <= med.minStock
+                                        ? 'text-amber-700'
+                                        : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {outOfStock ? 'Habis' : `Stok: ${med.stock}`}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          maxLength={MAX_MEDICINE_NAME_LENGTH}
+                          value={customMedName}
+                          onChange={(e) => setCustomMedName(e.target.value)}
+                          placeholder="Atau tambah obat racikan / resep luar..."
+                          className="flex-1 min-h-[36px] px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            !customMedName.trim() ||
+                            prescriptionItems.length >= MAX_PRESCRIPTION_ITEMS
+                          }
+                          onClick={handleAddCustomMedicineItem}
+                          className="min-h-[36px] px-3 py-1 bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white text-xs font-semibold rounded-lg whitespace-nowrap"
+                        >
+                          + Item Manual
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {prescriptionItems.length > 0 && (
+                    <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+                      {prescriptionItems.map((item, idx) => {
+                        const med = item.medicineId
+                          ? medicinesById.get(item.medicineId)
+                          : undefined;
+                        const overStock = Boolean(med && item.qty > med.stock);
+                        return (
+                          <div
+                            key={`${item.medicineId || 'custom'}_${idx}`}
+                            className="p-2.5 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 truncate">
+                                  {item.medicineName}
+                                </p>
+                                <p className="text-[11px] text-slate-500 tabular-nums">
+                                  {item.unit} · {formatRupiah(item.unitPrice)}
+                                  {med
+                                    ? ` · Sisa stok: ${med.stock}`
+                                    : ' · Item non-master / manual'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                aria-label={`Hapus ${item.medicineName}`}
+                                onClick={() => handleRemovePrescriptionItem(idx)}
+                                className="text-slate-400 hover:text-rose-600 p-1 rounded-lg"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-12 gap-2 items-center">
+                              <div className="col-span-4 sm:col-span-3">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={1000}
+                                  aria-label={`Jumlah ${item.medicineName}`}
+                                  value={item.qty}
+                                  onChange={(e) =>
+                                    handleUpdatePrescriptionItem(idx, {
+                                      qty: Number.parseInt(e.target.value || '1', 10) || 1,
+                                    })
+                                  }
+                                  className="w-full min-h-[36px] px-2.5 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs tabular-nums text-slate-900"
+                                />
+                              </div>
+                              <div className="col-span-8 sm:col-span-9">
+                                <input
+                                  type="text"
+                                  list="clinic-dosage-presets"
+                                  maxLength={MAX_DOSAGE_LENGTH}
+                                  value={item.dosage}
+                                  onChange={(e) =>
+                                    handleUpdatePrescriptionItem(idx, {
+                                      dosage: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Aturan pakai (mis. 3x1 sesudah makan)"
+                                  className="w-full min-h-[36px] px-2.5 py-1 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900"
+                                />
+                              </div>
+                            </div>
+                            {overStock && med && (
+                              <p className="text-[11px] font-semibold text-rose-700">
+                                Jumlah melebihi stok tersedia ({med.stock} {med.unit}).
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <datalist id="clinic-dosage-presets">
+                        {DOSAGE_PRESET_OPTIONS.map((preset) => (
+                          <option key={preset} value={preset} />
+                        ))}
+                      </datalist>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Ringkasan / Catatan Resep Tambahan
                     </span>
+                    <div className="flex items-center gap-2">
+                      {prescriptionItems.length > 0 && rxManuallyEdited && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRxManuallyEdited(false);
+                            setPrescription(
+                              formatPrescriptionItemsText(prescriptionItems).slice(
+                                0,
+                                MAX_PRESCRIPTION_LENGTH
+                              )
+                            );
+                          }}
+                          className="text-[11px] font-semibold text-teal-700 hover:underline"
+                        >
+                          Sinkronkan dari E-Resep
+                        </button>
+                      )}
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {prescription.length}/{MAX_PRESCRIPTION_LENGTH}
+                      </span>
+                    </div>
                   </div>
                   <textarea
                     id="doc-rx"
-                    rows={3}
+                    rows={2}
                     maxLength={MAX_PRESCRIPTION_LENGTH}
                     value={prescription}
-                    onChange={(e) => setPrescription(e.target.value)}
-                    placeholder="Contoh: Amlodipine 5mg (1x1 pagi), Antasida Doen (3x1 sebelum makan)"
+                    onChange={(e) => {
+                      setRxManuallyEdited(true);
+                      setPrescription(e.target.value);
+                    }}
+                    placeholder="Otomatis terisi saat memilih obat di atas, atau ketik resep manual / racikan..."
                     className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white resize-none"
                   />
                 </div>
@@ -1370,7 +1837,7 @@ export function ClinicWorkflowModals({
                       className="text-xs font-semibold text-teal-800 hover:text-teal-950 inline-flex items-center gap-1"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      <span>Cetak Resep/Struk</span>
+                      <span>Cetak Struk &amp; Etiket</span>
                     </button>
                   </div>
                   {(modalTarget.icd10Code || modalTarget.doctorDiagnosis) && (
@@ -1396,26 +1863,243 @@ export function ClinicWorkflowModals({
                   )}
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="pharm-pay" className="block text-xs font-semibold text-slate-700">
-                      Total Biaya Obat &amp; Layanan (Rp)
-                    </label>
-                    <span className="text-xs font-bold text-emerald-700 tabular-nums">
-                      {formatRupiah(parsedPayment)}
-                    </span>
+                {prescriptionAllergyWarnings.length > 0 && (
+                  <div className="bg-rose-50 border border-rose-300 rounded-xl px-3.5 py-2.5 text-xs text-rose-950 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold">Peringatan Alergi Pasien!</p>
+                      {prescriptionAllergyWarnings.map((warn) => (
+                        <p key={warn}>{warn}</p>
+                      ))}
+                    </div>
                   </div>
-                  <div className="relative">
-                    <Banknote className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                )}
+
+                {stockShortages.length > 0 && !modalTarget.stockDeducted && (
+                  <div className="bg-rose-50 border border-rose-300 rounded-xl px-3.5 py-2.5 text-xs text-rose-950 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold">Stok Obat Tidak Mencukupi</p>
+                      {stockShortages.map((msg) => (
+                        <p key={msg}>{msg}</p>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Itemized Medicine Dispensing Section */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-slate-700">
+                      Penyiapan Obat &amp; Potong Stok Otomatis ({prescriptionItems.length}/{MAX_PRESCRIPTION_ITEMS})
+                    </span>
+                    {!isTargetLocked && (
+                      <button
+                        type="button"
+                        onClick={() => setShowMedPicker((prev) => !prev)}
+                        className="text-xs font-semibold text-teal-700 hover:underline inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{showMedPicker ? 'Tutup Master Obat' : 'Tambah Obat dari Stok'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {showMedPicker && !isTargetLocked && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={medSearchQuery}
+                          onChange={(e) => setMedSearchQuery(e.target.value)}
+                          placeholder="Cari obat di master apotek..."
+                          className="w-full min-h-[36px] pl-8 pr-3 py-1 bg-white border border-slate-300 rounded-lg text-xs text-slate-900"
+                        />
+                      </div>
+                      <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 bg-white border border-slate-200 rounded-lg">
+                        {filteredPickerMedicines.length === 0 ? (
+                          <p className="p-2.5 text-xs text-slate-500">
+                            Tidak ada obat aktif yang cocok di Master Obat.
+                          </p>
+                        ) : (
+                          filteredPickerMedicines.map((med) => (
+                            <button
+                              key={med.id}
+                              type="button"
+                              disabled={
+                                prescriptionItems.length >= MAX_PRESCRIPTION_ITEMS || med.stock <= 0
+                              }
+                              onClick={() => handleAddMedicineItem(med)}
+                              className="w-full px-3 py-1.5 text-left hover:bg-teal-50/70 disabled:opacity-50 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="truncate font-medium text-slate-900">
+                                {med.name}{' '}
+                                <span className="text-slate-500 font-normal">
+                                  ({formatRupiah(med.sellPrice)})
+                                </span>
+                              </span>
+                              <span
+                                className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                                  med.stock <= 0
+                                    ? 'text-rose-700'
+                                    : med.stock <= med.minStock
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                }`}
+                              >
+                                {med.stock <= 0 ? 'Habis' : `Stok ${med.stock}`}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {prescriptionItems.length === 0 ? (
+                    <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5">
+                      Belum ada item terstruktur — klik <strong>Tambah Obat dari Stok</strong> jika
+                      ingin menghitung harga otomatis dan memotong stok master obat, atau langsung
+                      isi Total Biaya manual di bawah.
+                    </p>
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+                      {prescriptionItems.map((item, idx) => {
+                        const med = item.medicineId
+                          ? medicinesById.get(item.medicineId)
+                          : undefined;
+                        return (
+                          <div key={`${item.medicineId || 'item'}_${idx}`} className="p-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 truncate">
+                                  {item.medicineName}
+                                </p>
+                                <p className="text-[11px] text-slate-500 tabular-nums">
+                                  {med ? `Stok tersedia: ${med.stock} ${med.unit}` : item.unit} ·{' '}
+                                  {formatRupiah(item.unitPrice)}/{item.unit}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono text-xs font-bold tabular-nums text-slate-900">
+                                  {formatRupiah(item.subtotal)}
+                                </span>
+                                {!isTargetLocked && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Hapus ${item.medicineName}`}
+                                    onClick={() => handleRemovePrescriptionItem(idx)}
+                                    className="text-slate-400 hover:text-rose-600 p-1"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-12 gap-2 items-center">
+                              <div className="col-span-4 sm:col-span-3">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={1000}
+                                  value={item.qty}
+                                  onChange={(e) =>
+                                    handleUpdatePrescriptionItem(idx, {
+                                      qty: Number.parseInt(e.target.value || '1', 10) || 1,
+                                    })
+                                  }
+                                  className="w-full min-h-[34px] px-2.5 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs tabular-nums text-slate-900"
+                                />
+                              </div>
+                              <div className="col-span-8 sm:col-span-9">
+                                <input
+                                  type="text"
+                                  list="clinic-dosage-presets"
+                                  maxLength={MAX_DOSAGE_LENGTH}
+                                  value={item.dosage}
+                                  onChange={(e) =>
+                                    handleUpdatePrescriptionItem(idx, {
+                                      dosage: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Etiket / aturan pakai..."
+                                  className="w-full min-h-[34px] px-2.5 py-1 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      <div className="px-3 py-2 bg-slate-50 flex items-center justify-between text-xs">
+                        <span className="text-slate-600">Subtotal Obat</span>
+                        <span className="font-mono font-bold tabular-nums text-slate-900">
+                          {formatRupiah(medicineSubtotal)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="pharm-consult" className="block text-xs font-semibold text-slate-700">
+                        Biaya Konsultasi / Tindakan (Rp)
+                      </label>
+                      <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                        {formatRupiah(parsedConsultationFee)}
+                      </span>
+                    </div>
                     <input
-                      id="pharm-pay"
+                      id="pharm-consult"
                       type="text"
                       inputMode="numeric"
-                      value={paymentDigits}
-                      onChange={(e) => setPaymentDigits(e.target.value.replace(/\D/g, ''))}
-                      placeholder="Contoh: 45000"
-                      className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-base tabular-nums text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
+                      value={consultationFeeDigits}
+                      onChange={(e) => setConsultationFeeDigits(e.target.value.replace(/\D/g, ''))}
+                      placeholder="Contoh: 25000"
+                      className="w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono text-sm tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
                     />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="pharm-pay" className="block text-xs font-semibold text-slate-700">
+                        Total Pembayaran (Rp)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {paymentManuallyEdited && (prescriptionItems.length > 0 || parsedConsultationFee > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPaymentManuallyEdited(false);
+                              setPaymentDigits(String(medicineSubtotal + parsedConsultationFee));
+                            }}
+                            className="text-[11px] font-semibold text-teal-700 hover:underline"
+                          >
+                            Hitung Otomatis
+                          </button>
+                        )}
+                        <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                          {formatRupiah(parsedPayment)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="relative">
+                      <Banknote className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="pharm-pay"
+                        type="text"
+                        inputMode="numeric"
+                        value={paymentDigits}
+                        onChange={(e) => {
+                          setPaymentManuallyEdited(true);
+                          setPaymentDigits(e.target.value.replace(/\D/g, ''));
+                        }}
+                        placeholder="Contoh: 45000"
+                        className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono text-base tabular-nums text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1571,6 +2255,7 @@ export function ClinicWorkflowModals({
                             doctorDiagnosis,
                             medicalAction,
                             prescription,
+                            prescriptionItems,
                             followUpNote,
                             anamnesis,
                             bloodPressure: bp,
@@ -1611,6 +2296,7 @@ export function ClinicWorkflowModals({
                               doctorDiagnosis,
                               medicalAction,
                               prescription,
+                              prescriptionItems,
                               followUpNote,
                               anamnesis,
                               bloodPressure: bp,
@@ -1652,6 +2338,7 @@ export function ClinicWorkflowModals({
                             doctorDiagnosis,
                             medicalAction,
                             prescription,
+                            prescriptionItems,
                             followUpNote,
                             anamnesis,
                             bloodPressure: bp,
@@ -1688,7 +2375,12 @@ export function ClinicWorkflowModals({
                       onClick={() =>
                         void onSavePharmacy(
                           modalTarget,
-                          { totalPayment: parsedPayment, pharmacyNote },
+                          {
+                            totalPayment: parsedPayment,
+                            consultationFee: parsedConsultationFee,
+                            pharmacyNote,
+                            prescriptionItems,
+                          },
                           false
                         )
                       }
@@ -1701,11 +2393,16 @@ export function ClinicWorkflowModals({
                       modalTarget.status === 'in_pharmacy') && (
                       <button
                         type="button"
-                        disabled={modalBusy}
+                        disabled={modalBusy || (!modalTarget.stockDeducted && stockShortages.length > 0)}
                         onClick={() =>
                           void onSavePharmacy(
                             modalTarget,
-                            { totalPayment: parsedPayment, pharmacyNote },
+                            {
+                              totalPayment: parsedPayment,
+                              consultationFee: parsedConsultationFee,
+                              pharmacyNote,
+                              prescriptionItems,
+                            },
                             true
                           )
                         }
@@ -1721,59 +2418,136 @@ export function ClinicWorkflowModals({
             </div>
           </div>
 
-          {/* Hidden Printable Pharmacy Receipt / Prescription Sheet */}
+          {/* Hidden Printable Pharmacy Receipt / Prescription & Etiket Obat Sheet */}
           {printMode === 'pharmacy' && (
-            <div className="emr-print-sheet hidden print:block p-6 text-slate-900 bg-white">
-              <div className="border-b-2 border-slate-900 pb-3 mb-4 flex justify-between items-start">
-                <div>
-                  <h1 className="text-lg font-bold">{clinicProfile.clinicName}</h1>
-                  <p className="text-xs">{clinicProfile.clinicAddress}</p>
+            <div className="emr-print-sheet hidden print:block p-6 text-slate-900 bg-white space-y-5">
+              <div>
+                <div className="border-b-2 border-slate-900 pb-3 mb-4 flex justify-between items-start">
+                  <div>
+                    <h1 className="text-lg font-bold">{clinicProfile.clinicName}</h1>
+                    <p className="text-xs">{clinicProfile.clinicAddress}</p>
+                  </div>
+                  <div className="text-right text-xs">
+                    <p className="font-bold">STRUK PEMBAYARAN &amp; ETIKET OBAT</p>
+                    <p>{formatSessionDateShort(modalTarget.sessionDate)}</p>
+                  </div>
                 </div>
-                <div className="text-right text-xs">
-                  <p className="font-bold">STRUK &amp; ETIKET OBAT</p>
-                  <p>{formatSessionDateShort(modalTarget.sessionDate)}</p>
+                <div className="grid grid-cols-2 gap-2 text-xs mb-4">
+                  <p>
+                    <strong>No. RM:</strong> {activeRmNumber || '—'}
+                  </p>
+                  <p>
+                    <strong>No. Antrian:</strong> {formatQueueNumber(modalTarget.queueNumber)}
+                  </p>
+                  <p>
+                    <strong>Nama Pasien:</strong> {modalTarget.patientName}
+                  </p>
+                  <p>
+                    <strong>Desa:</strong> {modalTarget.village}
+                  </p>
+                </div>
+                {modalTarget.doctorDiagnosis && (
+                  <p className="text-xs mb-2">
+                    <strong>Diagnosa:</strong>{' '}
+                    {modalTarget.icd10Code ? `[${modalTarget.icd10Code}] ` : ''}
+                    {modalTarget.doctorDiagnosis}
+                  </p>
+                )}
+                {modalTarget.doctorName && (
+                  <p className="text-xs mb-3">
+                    <strong>Dokter Pemeriksa:</strong> {modalTarget.doctorName}
+                    {modalTarget.doctorSip ? ` (SIP: ${modalTarget.doctorSip})` : ''}
+                  </p>
+                )}
+
+                {prescriptionItems.length > 0 ? (
+                  <table className="w-full text-xs border-collapse border border-slate-300 mb-3">
+                    <thead>
+                      <tr className="bg-slate-100 border-b border-slate-300">
+                        <th className="p-2 text-left">Nama Obat</th>
+                        <th className="p-2 text-right">Qty</th>
+                        <th className="p-2 text-right">Harga</th>
+                        <th className="p-2 text-right">Subtotal</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {prescriptionItems.map((item, idx) => (
+                        <tr key={idx} className="border-b border-slate-200">
+                          <td className="p-2">
+                            <p className="font-semibold">{item.medicineName}</p>
+                            {item.dosage && (
+                              <p className="text-[11px] text-slate-600">{item.dosage}</p>
+                            )}
+                          </td>
+                          <td className="p-2 text-right font-mono tabular-nums">
+                            {item.qty} {item.unit}
+                          </td>
+                          <td className="p-2 text-right font-mono tabular-nums">
+                            {formatRupiah(item.unitPrice)}
+                          </td>
+                          <td className="p-2 text-right font-mono tabular-nums">
+                            {formatRupiah(item.subtotal)}
+                          </td>
+                        </tr>
+                      ))}
+                      {parsedConsultationFee > 0 && (
+                        <tr className="border-b border-slate-200">
+                          <td className="p-2 font-semibold" colSpan={3}>
+                            Biaya Konsultasi / Tindakan Medis
+                          </td>
+                          <td className="p-2 text-right font-mono tabular-nums">
+                            {formatRupiah(parsedConsultationFee)}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                ) : (
+                  <div className="border border-slate-300 rounded p-3 mb-3 text-xs">
+                    <p className="font-bold mb-1">Resep / Obat:</p>
+                    <p className="whitespace-pre-line">{modalTarget.prescription || '—'}</p>
+                  </div>
+                )}
+
+                {pharmacyNote && (
+                  <p className="text-xs mb-3">
+                    <strong>Catatan Apoteker:</strong> {pharmacyNote}
+                  </p>
+                )}
+                <div className="border-t-2 border-slate-900 pt-2.5 flex justify-between text-sm font-bold">
+                  <span>Total Pembayaran</span>
+                  <span className="font-mono tabular-nums">{formatRupiah(parsedPayment)}</span>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-xs mb-4">
-                <p>
-                  <strong>No. RM:</strong> {activeRmNumber || '—'}
-                </p>
-                <p>
-                  <strong>No. Antrian:</strong> {formatQueueNumber(modalTarget.queueNumber)}
-                </p>
-                <p>
-                  <strong>Nama Pasien:</strong> {modalTarget.patientName}
-                </p>
-                <p>
-                  <strong>Desa:</strong> {modalTarget.village}
-                </p>
-              </div>
-              {modalTarget.doctorDiagnosis && (
-                <p className="text-xs mb-2">
-                  <strong>Diagnosa:</strong>{' '}
-                  {modalTarget.icd10Code ? `[${modalTarget.icd10Code}] ` : ''}
-                  {modalTarget.doctorDiagnosis}
-                </p>
+
+              {prescriptionItems.length > 0 && (
+                <div className="pt-4 border-t border-dashed border-slate-400 space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wide">Etiket Obat Pasien</p>
+                  <div className="grid grid-cols-2 gap-3">
+                    {prescriptionItems.map((item, idx) => (
+                      <div
+                        key={`etiket_${idx}`}
+                        className="border border-slate-900 rounded p-2.5 text-[11px] space-y-1"
+                      >
+                        <div className="border-b border-slate-300 pb-1 flex justify-between font-bold">
+                          <span>{clinicProfile.clinicName}</span>
+                          <span>{formatSessionDateShort(modalTarget.sessionDate)}</span>
+                        </div>
+                        <p>
+                          <strong>Pasien:</strong> {modalTarget.patientName}{' '}
+                          {activeRmNumber ? `(${activeRmNumber})` : ''}
+                        </p>
+                        <p className="text-xs font-bold">
+                          {item.medicineName} ({item.qty} {item.unit})
+                        </p>
+                        <p className="font-semibold">
+                          Aturan Minum: {item.dosage || 'Sesuai anjuran dokter'}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
-              {modalTarget.doctorName && (
-                <p className="text-xs mb-2">
-                  <strong>Dokter Pemeriksa:</strong> {modalTarget.doctorName}
-                  {modalTarget.doctorSip ? ` (SIP: ${modalTarget.doctorSip})` : ''}
-                </p>
-              )}
-              <div className="border border-slate-300 rounded p-3 mb-3 text-xs">
-                <p className="font-bold mb-1">Resep / Obat:</p>
-                <p className="whitespace-pre-line">{modalTarget.prescription || '—'}</p>
-              </div>
-              {pharmacyNote && (
-                <p className="text-xs mb-3">
-                  <strong>Aturan Minum:</strong> {pharmacyNote}
-                </p>
-              )}
-              <div className="border-t border-slate-300 pt-3 flex justify-between text-sm font-bold">
-                <span>Total Biaya</span>
-                <span>{formatRupiah(parsedPayment)}</span>
-              </div>
             </div>
           )}
         </div>
